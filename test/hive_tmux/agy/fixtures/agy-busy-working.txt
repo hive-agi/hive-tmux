@@ -1,0 +1,11 @@
+│ ● hive/swarm({"command":"ss wait"})
+│   ⎿  {"timeout":true,"pulse":[{"agent":"ansatz-bigint-ling"...
+│ ▸ Thought for 10s, 244 tokens
+│   Targeting multiple open items through a single batched query.
+
+⢽  Working...
+└ Tip: View and review artifacts with /artifact.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel

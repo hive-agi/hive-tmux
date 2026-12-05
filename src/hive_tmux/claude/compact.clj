@@ -1013,6 +1013,17 @@
    :say #'say!
    :goal #'goal!})
 
+(defn- provider-runner
+  "The runner for a KIND job on ROW's provider. agy has its own say, resolved
+   lazily so this namespace keeps loading without it; every other provider
+   takes the Claude runners, which is what the capability check upstream
+   already narrowed to. nil when the provider does not do KIND."
+  [kind row]
+  (if (= :agy (:provider row))
+    (when (= :say kind)
+      (guard Exception nil (requiring-resolve 'hive-tmux.agy.say/say!)))
+    (get runners kind)))
+
 (defn- cancellable-host
   "H whose :sleep! ends the runner of STATE once its job is cancelled, so a
    cancelled job stops at its next wait instead of polling the pane for up to
@@ -1044,8 +1055,13 @@
   [ref {:keys [sync? on-end supersede?] :as opts}]
   (let [h (or (:host opts) (host/host))
         kind (or (:kind opts) :compact)
-        runner (get runners kind)
-        row (poll/observe h ref)
+        ;; Claude first (the existing default), then the other providers: an
+        ;; agy pane has no session file to be observed by, so it is only
+        ;; found through the wider lookup. The capability check upstream is
+        ;; what decides whether KIND works there.
+        row (or (poll/observe h ref)
+                (guard Exception nil (panes/pane h ref {:provider :all})))
+        runner (provider-runner kind row)
         blocking (when (and runner row) (active-for (:pane row)))
         ;; Cheap pre-checks first: a supersede cancels only for a job that will run.
         doomed (when (and blocking supersede?) (start-refusal kind (dissoc opts :host) row))

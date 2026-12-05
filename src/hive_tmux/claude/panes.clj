@@ -18,6 +18,7 @@
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [hive-dsl.result :refer [guard]]
+            [hive-tmux.agy.screen :as agy]
             [hive-tmux.claude.host :as host]
             [hive-tmux.claude.screen :as screen]))
 
@@ -224,6 +225,12 @@
   [{:keys [command]}]
   (= "codex" command))
 
+(defn agy-pane?
+  "Is the pane's foreground command the Antigravity CLI (`agy`)? Titles are
+   not identity evidence."
+  [{:keys [command]}]
+  (= "agy" command))
+
 (defn- codex-row
   "Read-only terminal identity. Codex state is not inferred from Claude files."
   [pane]
@@ -234,28 +241,60 @@
          :capabilities #{:read-screen}
          :unjoined? true))
 
+(defn- agy-row
+  "Terminal identity AND the live screen facts of an agy pane.
+
+   agy keeps no session files this addon reads, so the row is never joined to
+   a Claude session: it is `:unjoined?` always. It carries only what its
+   screen proves (`:status`, `:busy?`, `:input`, `:dialog`, `:activity`) and
+   the two verbs that work on it."
+  [pane facts]
+  (assoc (select-keys pane [:pane :target :cwd :title :command])
+         :pane-pid (:pid pane)
+         ;; The pane's own pid IS the agy process, which is what a pid
+         ;; caller id names: the own-pane guard reads it here.
+         :pid (some-> (:pid pane) str parse-long)
+         :provider :agy
+         :status (:status facts)
+         :busy? (boolean (:busy? facts))
+         :input (:input facts)
+         :dialog (:dialog facts)
+         :activity (:activity facts)
+         :capabilities #{:read-screen :say}
+         :unjoined? true))
+
 ;;; Boundary
 
 (defn panes
   "Assistant panes as rows. OPTS:
-     :provider       :claude (default), :codex or :all
+     :provider       :claude (default), :codex, :agy or :all
      :include-goal?  read Claude goal-active transcripts for :goal
-     :lines          Claude screen lines to read (default 40).
-   Automation callers retain the Claude-only default. Codex inventory does
-   not capture its screen or join it to Claude session files."
+     :lines          screen lines to read (default 40).
+   Automation callers retain the Claude-only default; the MCP verb passes
+   :all. Codex inventory captures no screen and joins no Claude session file;
+   agy inventory captures its screen (it has nothing else) and joins no
+   Claude session file either."
   ([] (panes (host/host) {}))
   ([h] (panes h {}))
   ([h {:keys [include-goal? lines provider] :or {lines 40 provider :claude}}]
-   (when-not (#{:claude :codex :all} provider)
+   (when-not (#{:claude :codex :agy :all} provider)
      (throw (ex-info "Unsupported pane provider" {:provider provider})))
    (let [raw (filterv (fn [p]
                        (or (and (#{:claude :all} provider) (claude-pane? p))
-                           (and (#{:codex :all} provider) (codex-pane? p))))
+                           (and (#{:codex :all} provider) (codex-pane? p))
+                           (and (#{:agy :all} provider) (agy-pane? p))))
                      (list-raw h))
          sessions (when (some claude-pane? raw) ((:sessions h)))]
      (mapv (fn [p]
-             (if (codex-pane? p)
+             (cond
+               ;; agy is read from its screen alone: no session files exist.
+               (agy-pane? p)
+               (agy-row p (agy/read-screen (or (capture h (:pane p) lines) [])))
+
+               (codex-pane? p)
                (codex-row p)
+
+               :else
                (let [row (assoc (pane-row p (screen/read-screen (or (capture h (:pane p) lines) [])) sessions)
                                 :provider :claude
                                 :capabilities #{:read-screen :say :compact :goal :answer})]
