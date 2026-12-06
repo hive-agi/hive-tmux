@@ -10,6 +10,7 @@
             [hive-tmux.python.tmux-ops :as tmux-ops]
             [hive-tmux.state :as state]
             [hive-tmux.events :as tmux-ev]
+            [hive-tmux.resolve :refer [try-resolve]]
             [hive.events :as ev]
             [clojure.string :as str]
             [hive-dsl.result :refer [guard rescue]]
@@ -18,16 +19,6 @@
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
 ;;
 ;; SPDX-License-Identifier: MIT
-
-;; =============================================================================
-;; Runtime Resolution (guard-based try-resolve)
-;; =============================================================================
-
-(defn- try-resolve
-  "Attempt to resolve a fully-qualified symbol. Returns var or nil.
-   Uses guard instead of raw try-catch."
-  [sym]
-  (guard Exception nil (requiring-resolve sym)))
 
 ;; =============================================================================
 ;; Claude CLI Command Building

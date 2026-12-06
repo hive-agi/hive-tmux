@@ -45,6 +45,7 @@
      swarm/sync handlers reconcile by slave-id."
   (:require [hive.events :as ev]
             [hive-tmux.state :as tmux-state]
+            [hive-tmux.resolve :refer [try-resolve]]
             [hive-dsl.result :refer [guard rescue]]
             [taoensso.timbre :as log]))
 
@@ -55,11 +56,6 @@
 ;; =============================================================================
 ;; Runtime resolution (no compile-time coupling to hive-mcp)
 ;; =============================================================================
-
-(defn- try-resolve
-  "Attempt to resolve a fully-qualified symbol. Returns var or nil."
-  [sym]
-  (guard Exception nil (requiring-resolve sym)))
 
 (defn- resolve-publish-slave-event!
   "Resolve `hive-mcp.swarm.event-bridge/publish-slave-event!` at call time.
