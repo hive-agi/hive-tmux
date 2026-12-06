@@ -1,0 +1,12 @@
+│ ● hive/swarm({"command":"ss wait"})
+
+▸  Counting to sixty, one line at a time.
+
+  35
+  36
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+▸ QUEUED-A (alt+m to send immediately)
+▸ also check the gate (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel
