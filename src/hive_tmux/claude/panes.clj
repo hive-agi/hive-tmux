@@ -185,6 +185,7 @@
       ;; when the screen shows it; :goal is the goal TEXT (`panes`
       ;; :include-goal?), so the footer's goal state is :goal-status.
       (:goal-status facts) (assoc :goal-status (:goal-status facts))
+      (:agents-view facts) (assoc :agents-view (:agents-view facts))
       (:stop-hook-running? facts) (assoc :stop-hook-running? true)
       (:goal-continuing? facts) (assoc :goal-continuing? true)
       ambiguous? (assoc :ambiguous? true)
