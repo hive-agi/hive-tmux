@@ -15,7 +15,6 @@
    Every effect (tmux, clock, sleep) goes through the host port."
   (:require [clojure.string :as str]
             [hive-tmux.agy.screen :as agy]
-            [hive-tmux.claude.compact :as compact]
             [hive-tmux.claude.panes :as panes]))
 
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
@@ -59,12 +58,15 @@
 
 (defn send!
   "Type TEXT into PANE-ID as literal keys, then Enter. True when tmux took
-   both; an error map under :error otherwise."
+   both; false otherwise, with the job ended :failed and the reason under
+   :error. Never truthy on a failure: the caller marks the job delivered on
+   a truthy answer."
   [{:keys [tmux!] :as h} pane-id text]
   (let [{:keys [exit err]} (tmux! ["send-keys" "-t" pane-id "-l" text])]
     (if-not (zero? exit)
-      (swap! (:state h) assoc :status :failed
-             :error {:reason :key-delivery-failed :pane pane-id :exit exit :stderr err})
+      (do (swap! (:state h) assoc :status :failed
+                 :error {:reason :key-delivery-failed :pane pane-id :exit exit :stderr err})
+          false)
       (do ((:sleep! h) 150)
           (let [{:keys [exit err]} (tmux! ["send-keys" "-t" pane-id "Enter"])]
             (if (zero? exit)
@@ -128,11 +130,18 @@
                     (let [ack (loop [deadline (+ (now-ms) start-timeout-ms)]
                                 (sleep! poll-ms)
                                 (let [f (facts-of (observe h ref))]
-                                  (cond (:busy? f) true
-                                        (:input f) (= text (:input f))
+                                  (cond (:busy? f) :started
+                                        ;; The sent text still in the box: Enter was not taken.
+                                        (= text (:input f)) :in-composer
+                                        (:input f) nil
                                         (>= (now-ms) deadline) nil
                                         :else (recur deadline))))]
-                      (swap! state assoc :status :done :delivered true :started? (true? ack)))))
+                      (swap! state merge
+                             (cond-> {:status :done :delivered true :started? (= :started ack)}
+                               (= :in-composer ack)
+                               (assoc :in-composer? true
+                                      :hint (str "The text stands in the composer of " (:pane row)
+                                                 "; Enter was not taken. Press Enter there, or clear it.")))))))
 
               (:dialog (or ready v))
               (stop! state :open-dialog {:pane (:pane row) :dialog (:dialog ready)
@@ -146,11 +155,3 @@
                        (cond-> {:pane (:pane row) :waited-ms idle-timeout-ms :last f}
                          (:input f) (assoc :input (:input f))))))))
         @state))))
-
-(defn runner
-  "A `compact`-compatible runner for :say on agy panes."
-  [h state ref opts]
-  (let [opts (merge compact/defaults opts)
-        ;; agy proves rest with one idle read: it has no between-turn hook.
-        result (say! h state ref (assoc opts :wait-idle? (:wait-idle? opts)))]
-    result))

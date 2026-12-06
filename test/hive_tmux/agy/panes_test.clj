@@ -55,7 +55,7 @@
    :sessions and :transcript are recorded when reached, so a test can prove an
    agy read never touches Claude's files."
   ([screens] (stub screens {}))
-  ([screens {:keys [panes] :or {panes [pane-line claude-line]}}]
+  ([screens {:keys [panes keys-fail] :or {panes [pane-line claude-line] keys-fail #{}}}]
    (let [queue (atom (if (sequential? (first screens)) (vec screens) [screens]))
          calls (atom [])
          st (atom {:screen (vec (first @queue)) :typed "" :sent [] :clock 0})]
@@ -75,12 +75,16 @@
                                                         (vec s))]
                                       (swap! st assoc :screen next-screen)
                                       {:exit 0 :err "" :out (draw next-screen (:typed @st))}))
-                   "send-keys" (let [[_ _ _ & ks] argv]
-                                 (cond (= ["Enter"] ks)
-                                       (do (swap! st assoc :sent (conj (:sent @st) (:typed @st)))
-                                           (swap! st assoc :typed ""))
-                                       (= "-l" (first ks)) (swap! st update :typed str (second ks)))
-                                 {:exit 0 :out "" :err ""})
+                   "send-keys" (let [[_ _ _ & ks] argv
+                                     which (if (= ["Enter"] ks) :enter :literal)]
+                                 (if (keys-fail which)
+                                   {:exit 1 :out "" :err "can't find pane: %3"}
+                                   (do (cond (and (= :enter which) (keys-fail :enter-ignored)) nil
+                                             (= :enter which)
+                                             (do (swap! st assoc :sent (conj (:sent @st) (:typed @st)))
+                                                 (swap! st assoc :typed ""))
+                                             (= "-l" (first ks)) (swap! st update :typed str (second ks)))
+                                       {:exit 0 :out "" :err ""})))
                    {:exit 0 :out "" :err ""})))
        :sessions (fn [] [{:pid 100 :sessionId "sid-claude" :name "peer one"
                           :cwd "/srv/peer" :status "idle" :updatedAt 1}])
@@ -262,6 +266,43 @@
       (let [job (compact/start! "%3" {:host host :kind :say :text "  spaced  text  " :sync? true})]
         (is (= :done (:status job)))
         (is (= ["spaced  text"] (:sent @state)))))))
+
+(deftest a-failed-key-delivery-is-never-reported-delivered
+  ;; tmux refuses the literal keys (pane gone, server error): the job ends
+  ;; :failed :key-delivery-failed, and nothing claims the text arrived.
+  (let [{:keys [host state calls]} (stub (fixture "agy-idle") {:keys-fail #{:literal}})
+        job (binding [host/*host* host]
+              (compact/start! "%3" {:host host :kind :say :text "close the loop" :sync? true}))]
+    (is (= :failed (:status job)) (pr-str (dissoc job :steps)))
+    (is (= :key-delivery-failed (get-in job [:error :reason])))
+    (is (= 1 (get-in job [:error :exit])))
+    (is (not (:delivered job)) "a refused send is not a delivery")
+    (is (not (contains? job :started?)))
+    (is (not-any? #(= :say (:step %)) (:steps job)) "no :say step is recorded")
+    (is (empty? (:sent @state)))
+    (is (not-any? #(= ["send-keys" "-t" "%3" "Enter"] %) @calls) "Enter is not pressed after a failed type")))
+
+(deftest a-failed-enter-is-never-reported-delivered
+  (let [{:keys [host state]} (stub (fixture "agy-idle") {:keys-fail #{:enter}})
+        job (binding [host/*host* host]
+              (compact/start! "%3" {:host host :kind :say :text "close the loop" :sync? true}))]
+    (is (= :failed (:status job)) (pr-str (dissoc job :steps)))
+    (is (= :enter-failed (get-in job [:error :reason])))
+    (is (not (:delivered job)))
+    (is (empty? (:sent @state)))))
+
+(deftest text-left-in-the-composer-is-not-a-started-turn
+  ;; Enter was sent but not taken: the text still stands in the box. The send
+  ;; reached the composer, the turn did not start, and the job says so.
+  (let [{:keys [host state]} (stub (fixture "agy-idle") {:keys-fail #{:enter-ignored}})
+        job (binding [host/*host* host]
+              (compact/start! "%3" {:host host :kind :say :text "close the loop" :sync? true
+                                    :start-timeout-ms 4000 :poll-ms 1000}))]
+    (is (= :done (:status job)) (pr-str (dissoc job :steps)))
+    (is (false? (:started? job)))
+    (is (true? (:in-composer? job)))
+    (is (string? (:hint job)))
+    (is (empty? (:sent @state)))))
 
 (deftest say-on-a-busy-pane-waits-for-the-composer
   (let [{:keys [host state]} (stub [(fixture "agy-busy-working") (fixture "agy-busy-working")

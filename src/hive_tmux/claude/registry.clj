@@ -364,7 +364,7 @@
                             :input (:input row) :dialog (:dialog row) :screen-format :terminal)
                 claude? (assoc :name (:name row) :busy? (:busy? row)
                                :goal-active? (:goal-active? row) :goal-ended? (:goal-ended? row))
-                (and (not (or claude? agy?))) (assoc :title (:title row) :screen-format :terminal)
+                (not (or claude? agy?)) (assoc :title (:title row) :screen-format :terminal)
                 (and transcript (bool (:last_assistant params) true))
                 (assoc :last-assistant (panes/last-assistant-text transcript))))))))
 
