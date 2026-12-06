@@ -1,0 +1,12 @@
+     exactly. Bootstrap first: ToolSearch \"select:mcp__hive__project,mc…", :n 2} {:a "hs-ram-gate-review-fable", :e "progress", :m
+     "bb-ling turn 37 — tool_calls=[\"bash\"]", :t "Read your full brief at
+     /home/klein/.claude/jobs/4e179498/tmp/brief-hs-ram-gate-review-fable.md (use the read_file tool) and carry it out exactly. Report in
+     und…", :n 4}]
+     ---/HIVEMIND---
+
+● Undulating… (2h 13m 9s · ↓ 119.6k tokens)
+                               507832 tokens · ◎ /goal active (3h) · current: 2.1.328 · latest:  ✔ Update installed · Restart to update
+─────────────────────────────────────────────────────────────────────────────────────────── ◉ xhigh · /effort  caveman workflow catchup ─
+❯ 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle) · ← 43 agents
