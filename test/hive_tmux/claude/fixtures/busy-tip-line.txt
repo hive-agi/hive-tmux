@@ -1,0 +1,12 @@
+     [{:a "auto-quality-transports-3", :e "progress", :m "bb-ling turn 51 — tool_calls=[\"carto\"]", :t "BOOTSTRAP FIRST: hive tools are
+     deferred. Run ToolSearch \"select:mcp__hive__project,mcp__hive__code,mcp__hive__memory,mcp__hive__bash,mcp__hive__git\", then
+     mcp_…"}]
+     ---/HIVEMIND---
+
+✻ Sketching… (1h 11m 45s · ↓ 96.0k tokens · thinking with xhigh effort)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+                                                     385456 tokens · current: 2.1.328 · latest:  ✔ Update installed · Restart to update
+──────────────────────────────────────────────────────────────────────────────────── ◉ xhigh · /effort  autonomous wasm ffi portability ─
+❯ 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle) · ← 43 agents · PR #12
