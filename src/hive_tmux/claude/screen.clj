@@ -48,7 +48,8 @@
    [:input [:maybe :string]]
    [:suggestion [:maybe :string]]
    [:queued {:optional true} [:maybe [:vector :string]]]
-   [:dialog {:optional true} [:maybe :map]]])
+   [:dialog {:optional true} [:maybe :map]]
+   [:agents-view {:optional true} [:maybe :map]]])
 
 (def queued-marker
   "What Claude Code 2.1.330 draws under the last message submitted while a
@@ -306,9 +307,47 @@
           (str/includes? t "❯") (cons [(subs t (inc (str/index-of t "❯"))) d] more)
           :else (recur more))))
 
+(def background-pill-words
+  "What Claude Code 2.1.337 counts in its background-work pills (`2 shells`,
+   `1 monitor`, `3 background agents`, ...). The pill is chrome: friction
+   20261120195844-769d373c saw `· 2 shells` beside an empty prompt and a say
+   skipped as if someone had typed."
+  #{"shell" "shells" "monitor" "monitors" "team" "teams" "background agent"
+    "background agents" "cloud session" "cloud sessions"})
+
+(defn- pill-segment? [seg]
+  (let [t (utrim seg)
+        [n word] (cut t " ")]
+    (or (str/blank? t)
+        (str/includes? t "to manage")
+        (and (digits? n) (contains? background-pill-words (utrim word))))))
+
+(defn pill-line?
+  "Is LINE (escapes stripped) only background-work pills, `· 2 shells · 1
+   monitor`? Every ` · `-separated segment is `<count> <pill word>` (or the
+   `to manage` hint), and at least one carries a count."
+  [line]
+  (let [t (utrim line)
+        t (if (str/starts-with? t "·") (utrim (subs t 1)) t)]
+    (boolean (and (seq t) (re-find #"\d" t)
+                  (every? pill-segment? (str/split t #" · "))))))
+
+(defn- drop-pill-tail
+  "VISIBLE (the text after `❯`) without a background pill drawn on the same
+   row: either the pill is all there is, or it stands after a gap of two or
+   more spaces (right-aligned)."
+  [visible]
+  (if (pill-line? visible)
+    ""
+    (let [tail (some-> (re-find #"^.*\S\s{2,}(\S.*)$" visible) second)]
+      (if (and tail (pill-line? tail))
+        (utrim (subs visible 0 (- (count visible) (count tail))))
+        visible))))
+
 (defn- prompt-split
   "{:input :suggestion} of the prompt at index P; RAW keeps escapes, LINES are
-   the same lines stripped.
+   the same lines stripped. A background pill (`2 shells`, `pill-line?`) on
+   the prompt row or inside the box is chrome, never :input.
 
    Dim (SGR 2) text is :suggestion only when it is PROVEN to be Claude Code's
    ghost text, which needs all of:
@@ -323,11 +362,11 @@
    joined by newline). Unproven dim text blocks a sender: the fail-safe side."
   [raw lines p]
   (let [runs (after-glyph (nth raw p))
-        visible (utrim (apply str (map first runs)))
+        visible (drop-pill-tail (utrim (apply str (map first runs))))
         below (subvec lines (inc p))
         [box tail] (split-with (complement rule-line?) below)
         closed? (boolean (seq tail))
-        more (when closed? (not-empty (str/join "\n" (remove str/blank? (map utrim box)))))
+        more (when closed? (not-empty (str/join "\n" (remove #(or (str/blank? %) (pill-line? %)) (map utrim box)))))
         text (not-empty (str/join "\n" (remove str/blank? [visible more])))
         all-dim? (every? (fn [[t d]] (or d (str/blank? (utrim t)))) runs)
         voice? (some (fn [l] (some #(str/includes? l %) voice-marks)) below)
@@ -402,6 +441,33 @@
                   {:kind :menu :evidence mark :lines [(utrim line)]})))
             (take-last 3 (filter (comp seq utrim) lines))))))
 
+(def exited-session-marks
+  "What Claude Code 2.1.337 draws when the background session a pane was
+   attached to is no longer running and the pane fell back to the `claude
+   agents` list. Read from the 2.1.337 binary (`job_attach`)."
+  ["That session exited. Press Enter to resume it" "That session ended"
+   "That session was stopped" "That session was removed" "That session is blocked"])
+
+(def agents-list-marks
+  "What the `claude agents` list draws at its bottom and nothing else does:
+   the new-session placeholder and the `N awaiting input · claude agents`
+   footer (friction 20261120200909-5708ce91)."
+  ["describe a task for a new session" "· claude agents"])
+
+(defn agents-view-of
+  "The `claude agents` list view LINES (escapes kept or not) shows, or nil:
+   {:kind :agents-list :exited? bool :evidence mark}. Typing into it starts a
+   NEW session, or is lost, so nothing may be typed. Only the last 8
+   non-blank lines are read, where the list draws its chrome, so a reply that
+   quotes a mark is conversation."
+  [lines]
+  (let [tail (take-last 8 (filter (comp seq utrim) (map strip-ansi lines)))
+        find-mark (fn [marks] (some (fn [l] (some #(when (str/includes? l %) %) marks)) tail))
+        exited (find-mark exited-session-marks)
+        listed (find-mark agents-list-marks)]
+    (when (or exited listed)
+      {:kind :agents-list :exited? (boolean exited) :evidence (or exited listed)})))
+
 (defn read-screen
   "The facts of LINES, a pane capture top to bottom, escapes kept (`tmux
    capture-pane -e`) or not. A screen with no prompt is `:claude? false` with
@@ -448,8 +514,9 @@
          :input input
          :suggestion suggestion
          :queued queued
-         :dialog (dialog-of lines)})
-      (assoc unread :dialog (dialog-of lines)))))
+         :dialog (dialog-of lines)
+         :agents-view (agents-view-of lines)})
+      (assoc unread :dialog (dialog-of lines) :agents-view (agents-view-of lines)))))
 
 (m/=> read-screen [:=> [:cat [:sequential :string]] Screen])
 
