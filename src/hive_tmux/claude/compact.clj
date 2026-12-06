@@ -41,6 +41,7 @@
             [hive-tmux.claude.interrupt :as interrupt]
             [hive-tmux.claude.panes :as panes]
             [hive-tmux.claude.poll :as poll]
+            [hive-tmux.claude.queue :as queue]
             [hive-tmux.claude.screen :as screen]
             [taoensso.timbre :as log]))
 
@@ -227,8 +228,9 @@
       (open-dialog? row) (human-guard row)
       ;; A say is never queued behind a draft (`say!`); compact and goal wait it out.
       (and (= :say kind) (:input row)) (human-guard row)
-      ;; A /goal needs no rest (`goal!`), so only a say is refused as busy.
-      (and (= :say kind) (false? (:wait-idle? opts)) (not (idle? row))) {:reason :busy})))
+      ;; A /goal needs no rest (`goal!`), so only a say is refused as busy;
+      ;; a say with :queue? is meant for a busy pane (`queue-say!`).
+      (and (= :say kind) (not (:queue? opts)) (false? (:wait-idle? opts)) (not (idle? row))) {:reason :busy})))
 
 (defn unsent-after
   "The sends JOB planned after its /compact (:sends-planned, [{:step k
@@ -920,18 +922,77 @@
       (idle? start) start
       :else (do (swap! state assoc :status :skipped :reason :busy) nil))))
 
+(defn- queue-say!
+  "Queue TEXT into the BUSY pane of ROW: Claude Code hands a prompt submitted
+   mid-turn to the model at its next step, without interrupting. Nothing is
+   typed when `human-guard` stops it (a dialog, someone's draft) or
+   `queue/queue-check` refuses the screen read now (a dialog, a non-empty
+   prompt, no prompt, an unknown vim mode, a slash command, several lines):
+   the job ends :skipped with that :reason and the screen :tail. Otherwise
+   `i` goes first in vim normal mode, then the line and one Enter, the first
+   keystroke claimed (`claim-typing`). After :queue-settle-ms the screen is
+   read again (`queue/queue-outcome`): :delivery :queued only when Claude
+   Code's queued marker stands under the text; :unconfirmed or :not-queued
+   end the job :done with :delivered false."
+  [h state row text opts]
+  (let [pane-id (:pane row)
+        lines (or (panes/capture h pane-id 40) [])
+        guard-stop (human-guard row)
+        check (queue/queue-check text lines)]
+    (cond
+      (open-dialog? row) (dialog-stop! state pane-id row :queue)
+
+      guard-stop
+      (stop! state :skipped (:reason guard-stop)
+             (assoc (dissoc guard-stop :reason) :during :queue :pane pane-id :tail (queue/tail lines)))
+
+      (not (:ok? check))
+      (stop! state :skipped (:refuse check)
+             (cond-> {:during :queue :pane pane-id :tail (queue/tail lines)}
+               (:input check) (assoc :input (:input check))))
+
+      (cancelled? (swap! state claim-typing :queue)) nil
+
+      :else
+      (let [{:keys [submitted? composer]}
+            (composer/send-text! h pane-id text (when (:insert? check) :normal))]
+        (if-not submitted?
+          (fail! state :composer-mismatch {:during :queue :pane pane-id :expected text :composer composer})
+          (do ((:sleep! h) (:queue-settle-ms opts 1000))
+              (let [outcome (queue/queue-outcome text (or (panes/capture h pane-id 40) []))]
+                (step! state :queue (assoc (select-keys outcome [:delivery]) :sent text))
+                (swap! state merge {:status :done :delivered (= :queued (:delivery outcome))}
+                       outcome))))))))
+
 (defn say!
   "Submit OPTS :text to the pane REF names as one prompt. Waits for a settled
    idle first unless :wait-idle? is false (then a busy pane is skipped). Done
    once the pane starts working on it, or settles: the reply itself can take
    an hour, read it later with `read`. Text at the prompt stops the job at
-   once: a say is not queued behind someone's draft."
+   once: a say is not queued behind someone's draft.
+
+   :queue? true on a BUSY pane queues the text for the model's next step
+   instead of skipping or waiting (`queue-say!`); an idle pane gets a plain
+   say, without the idle wait. One line of text only."
   [h state ref opts]
   (let [opts (merge defaults {:wait-idle? true} opts)
-        text (some-> (:text opts) str/trim not-empty)]
-    (if-not text
+        text (some-> (:text opts) str/trim not-empty)
+        start (when (and text (:queue? opts)) (poll/observe h ref))]
+    (cond
+      (not text)
       (fail! state :no-text {})
-      (when-let [ready (start-row h state ref (assoc opts :refuse-input? true))]
+
+      (and (:queue? opts) (str/includes? text "\n"))
+      (fail! state :multi-line-queue {:hint "queue=true takes one line of text"})
+
+      (and start (:busy? start))
+      (do (swap! state assoc :status :running :pane (:pane start) :name (:name start)
+                 :tokens-before (:ctx-tokens start))
+          (queue-say! h state start text opts))
+
+      :else
+      (when-let [ready (start-row h state ref (cond-> (assoc opts :refuse-input? true)
+                                                (:queue? opts) (assoc :wait-idle? false)))]
         (when (deliver! h state ref (:pane ready) text :say (assoc opts :input-timeout-ms 0))
           (let [started (poll/wait-until h ref :busy? opts (:start-timeout-ms opts))]
             (swap! state assoc :status :done :delivered true

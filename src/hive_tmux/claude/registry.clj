@@ -298,7 +298,8 @@
                                         :capabilities (:capabilities row)})
       :else (r/ok (start-job! ref :say (cond-> {:host h :text text
                                                 :wait-idle? (bool (:wait_idle params) true)}
-                                         (bool (:supersede params) false) (assoc :supersede? true)))))))
+                                         (bool (:supersede params) false) (assoc :supersede? true)
+                                         (bool (:queue params) false) (assoc :queue? true)))))))
 
 (defn read-cmd
   "Read a terminal screen. Claude panes can also return transcript text."
@@ -411,8 +412,8 @@
               :doc "Arm or replace a pane's /goal WITHOUT compacting: goal=<text> replaces, goal_append=<text> extends the active one. Never waits for idle: Claude Code accepts /goal while a turn runs, so a busy /goal pane is set at once. A menu or permission dialog stops it :skipped :dialog (answer it with `tmux answer`); text at the prompt is waited out up to input_timeout_ms (not with wait_idle=false). Done only once the footer shows this goal active, else failed :goal-unconfirmed. Background job; job ends with goal-active-after?."
               :params [:pane :goal :goal_append :wait_idle :input_timeout_ms :supersede :socket_name]}
    "say"     {:fn say-cmd
-              :doc "Submit one prompt (text=) to a pane. Waits for a settled idle unless wait_idle=false; refuses (skipped, reason human-typing) when the prompt line holds text, and (skipped, reason open-dialog) while a menu or permission dialog is open or the session is :waiting; nothing lifts either. Job is done once the pane starts on it; read the answer later with `tmux read`."
-              :params [:pane :text :wait_idle :supersede :socket_name]}
+              :doc "Submit one prompt (text=) to a pane. Waits for a settled idle unless wait_idle=false; refuses (skipped, reason human-typing) when the prompt line holds text, and (skipped, reason open-dialog) while a menu or permission dialog is open or the session is :waiting; nothing lifts either. Job is done once the pane starts on it; read the answer later with `tmux read`. queue=true on a BUSY pane types the one line and presses Enter so Claude Code queues it for the model's next step, without interrupting; only with no dialog and an empty prompt (else skipped, naming why, nothing typed). The job reports delivery :queued (the composer emptied and Claude Code's Queued marker stands under the text), :unconfirmed (composer empty, no marker) or :not-queued, with the screen tail."
+              :params [:pane :text :wait_idle :queue :supersede :socket_name]}
    "read"    {:fn read-cmd
               :doc "Read a Claude or Codex pane's last N screen lines (lines, default 40). Claude may include transcript last_assistant and strip_chrome (both default true). Codex returns terminal text without Claude parsing, transcript attribution or inferred busy/input state."
               :params [:pane :lines :strip_chrome :last_assistant :socket_name]}
@@ -499,6 +500,7 @@
    "interrupt"    {:type "string" :enum ["auto" "true" "false"] :description "[tmux compact] Cut into a working turn that never reaches rest (a /goal pane looping on ss wait). auto (default): only on a pane whose /goal was active when the job began, after interrupt_after_ms without rest, while a read-only wait (ss wait, await, sleep) or no tool runs. true: also without a goal or wait, and for an unclassified tool. false: never. Never while a write runs (git, ship land, kubectl apply ...) or text stands at the prompt."}
    "interrupt_after_ms" {:type "integer" :description "[tmux compact] How long interrupt=auto waits for rest before it may cut in (default 300000)."}
    "interrupt_via" {:type "string" :enum ["force-send" "escape"] :description "[tmux compact] force-send (default): type /compact, which Claude Code queues, then C-x C-s to send it now; the running tool moves to the background, not killed. escape: Esc until the turn stops (kills the tool call), then /compact."}
+   "queue"        {:type "boolean" :description "[tmux say] On a BUSY pane, queue the line for the model's next step instead of skipping it (no dialog, empty prompt only)."}
    "supersede"    {:type "boolean" :description "[tmux compact|say|goal] Cancel the pane's queued job if it has not typed yet and take its slot (default false: refuse :already-running naming it)."}
    "option"       {:type "string" :description "[tmux answer] Printed option number (1-based) or exact option label in the current Claude Code menu."}
    "permission"   {:type "boolean" :description "[tmux answer] Answer a dialog that is not positively an AskUserQuestion menu (a permission dialog). Only after the operator said yes through `swarm ask`; needs expect."}
