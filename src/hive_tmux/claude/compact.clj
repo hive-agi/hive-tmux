@@ -121,6 +121,7 @@
    keeps waiting (queued, :waiting-on) or ends :skipped with this :reason."
   [row]
   (cond
+    (:agents-view row) {:reason :session-exited :agents-view (:agents-view row)}
     (open-dialog? row) (cond-> {:reason :open-dialog}
                          (:dialog row) (assoc :dialog (:dialog row))
                          (= :waiting (:status row)) (assoc :status :waiting))
@@ -225,7 +226,7 @@
       (and (= :say kind) (nil? (some-> (:text opts) str str/trim not-empty))) {:reason :no-text}
       (and (= :compact kind) (not (:force? opts)) (not (due? row (:threshold opts))))
       {:reason :under-threshold :ctx-tokens (:ctx-tokens row) :threshold (:threshold opts)}
-      (open-dialog? row) (human-guard row)
+      (or (:agents-view row) (open-dialog? row)) (human-guard row)
       ;; A say is never queued behind a draft (`say!`); compact and goal wait it out.
       (and (= :say kind) (:input row)) (human-guard row)
       ;; A /goal needs no rest (`goal!`), so only a say is refused as busy;
@@ -327,6 +328,22 @@
            (:dialog row) (assoc :dialog (:dialog row))
            (= :waiting (:status row)) (assoc :status :waiting))))
 
+(defn- exited-stop!
+  "Stop the job :skipped :session-exited: the pane shows the `claude agents`
+   list (`screen/agents-view-of`), because the background session it was
+   attached to exited or ended. Text typed there starts a NEW session or is
+   lost (friction 20261120200909-5708ce91: cc-301dbfcc's /compact was lost
+   and the job hung), so nothing is typed, not even the Enter that would
+   resume it: that is the operator's choice. After the compaction it is
+   advisory."
+  [state pane-id row step-key]
+  (stop! state :skipped :session-exited
+         {:during step-key :pane pane-id :agents-view (:agents-view row)
+          :last (screen-state row)
+          :hint (str pane-id " shows the `claude agents` list: its session "
+                     (if (get-in row [:agents-view :exited?]) "exited" "is not attached")
+                     ". Nothing was typed. Resume it (Enter on its row), then start the job again.")}))
+
 (defn- deliver!
   "Type TEXT once the prompt is free (no one's text there, pane idle); true
    when it was submitted. Text someone left at the prompt is never typed over:
@@ -348,7 +365,7 @@
         free? (if goal-cmd? (goal-free? row0) (and (poll/idle? row0) (nil? (human-guard row0))))
         wait-ms (if (false? (:wait-idle? opts)) 0 (or (:input-timeout-ms opts) 0))
         on (if (:input row0) {:human-typing (:input row0)} {:pane-busy true})
-        row (cond (open-dialog? row0) nil
+        row (cond (or (open-dialog? row0) (:agents-view row0)) nil
                   free? row0
                   (pos? wait-ms) (do (step! state :wait-input (assoc on :during step-key :timeout-ms wait-ms))
                                      (swap! state assoc :waiting-on (assoc on :during step-key))
@@ -360,6 +377,9 @@
         row (when-not (human-guard row) row)]
     (cond
       (cancelled? @state) false
+
+      (and (not row) (:agents-view (or (poll/observe h ref) row0)))
+      (do (exited-stop! state pane-id (or (poll/observe h ref) row0) step-key) false)
 
       (and (not row) (open-dialog? (or (poll/observe h ref) row0)))
       (do (dialog-stop! state pane-id (or (poll/observe h ref) row0) step-key) false)
@@ -755,6 +775,9 @@
       (swap! state assoc :status :skipped :reason :under-threshold)
 
       ;; :force? lifts the threshold above, never this guard.
+      (:agents-view start)
+      (exited-stop! state (:pane start) start :start)
+
       (open-dialog? start)
       (dialog-stop! state (:pane start) start :start)
 
@@ -900,6 +923,7 @@
            :tokens-before (:ctx-tokens start) :between-turns? (:between-turns? opts))
     (cond
       (nil? start) (fail! state :no-such-pane {:ref ref})
+      (:agents-view start) (exited-stop! state (:pane start) start :start)
       ;; A dialog is reported at once, never waited out as if it were work.
       (open-dialog? start) (dialog-stop! state (:pane start) start :start)
       ;; A say is not queued behind a draft: refused at once, no idle wait first.
@@ -1074,6 +1098,17 @@
    :say #'say!
    :goal #'goal!})
 
+(defn- provider-runner
+  "The runner for a KIND job on ROW's provider. agy has its own say, resolved
+   lazily so this namespace keeps loading without it; every other provider
+   takes the Claude runners, which is what the capability check upstream
+   already narrowed to. nil when the provider does not do KIND."
+  [kind row]
+  (if (= :agy (:provider row))
+    (when (= :say kind)
+      (guard Exception nil (requiring-resolve 'hive-tmux.agy.say/say!)))
+    (get runners kind)))
+
 (defn- cancellable-host
   "H whose :sleep! ends the runner of STATE once its job is cancelled, so a
    cancelled job stops at its next wait instead of polling the pane for up to
@@ -1105,8 +1140,13 @@
   [ref {:keys [sync? on-end supersede?] :as opts}]
   (let [h (or (:host opts) (host/host))
         kind (or (:kind opts) :compact)
-        runner (get runners kind)
-        row (poll/observe h ref)
+        ;; Claude first (the existing default), then the other providers: an
+        ;; agy pane has no session file to be observed by, so it is only
+        ;; found through the wider lookup. The capability check upstream is
+        ;; what decides whether KIND works there.
+        row (or (poll/observe h ref)
+                (guard Exception nil (panes/pane h ref {:provider :all})))
+        runner (provider-runner kind row)
         blocking (when (and runner row) (active-for (:pane row)))
         ;; Cheap pre-checks first: a supersede cancels only for a job that will run.
         doomed (when (and blocking supersede?) (start-refusal kind (dissoc opts :host) row))

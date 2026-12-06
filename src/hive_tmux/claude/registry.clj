@@ -11,6 +11,7 @@
             [clojure.string :as str]
             [hive-addon.cli.response :as response]
             [hive-dsl.result :as r :refer [guard]]
+            [hive-tmux.agy.screen :as agy]
             [hive-tmux.claude.compact :as compact]
             [hive-tmux.claude.host :as host]
             [hive-tmux.claude.panes :as panes]
@@ -88,14 +89,16 @@
 (defn- refs-of [row]
   [(:pane row) (:target row) (:name row) (:session-id row)])
 
+(def ^:private providers #{:claude :codex :agy :all})
+
 (defn panes-cmd [params]
   (let [given (:pane_provider params)
         provider (cond (nil? given) :all
                        (keyword? given) given
                        (string? given) (keyword given)
                        :else nil)]
-    (if-not (#{:claude :codex :all} provider)
-      (r/err :tmux/unsupported-provider {:provider given :supported [:all :claude :codex]})
+    (if-not (providers provider)
+      (r/err :tmux/unsupported-provider {:provider given :supported [:all :claude :codex :agy]})
       (let [rows (panes/panes (h-of params) {:provider provider
                                            :include-goal? (bool (:include_goal params) false)})]
         (r/ok {:count (count rows)
@@ -282,27 +285,62 @@
                                 (bool (:supersede params) false) (assoc :supersede? true)
                                 (some? (:input_timeout_ms params)) (assoc :input-timeout-ms (int-param (:input_timeout_ms params) nil))))))))
 
+(defn- own-pane-refusal
+  "The refusal of COMMAND for ROW, when ROW is the caller's own pane. OWN is
+   the row's own-pane view; nil when it is not the caller's."
+  [own command]
+  (when own
+    (r/err :tmux/own-pane
+           (case command
+             :answer {:pane (:pane own) :name (:name own)
+                      :why "a session never answers its own menu or permission dialog"}
+             {:pane (:pane own) :name (:name own)
+              :why (str "a session cannot type into its own pane: the turn holding this call is the turn the text "
+                        "would arrive in. Send it from a peer, or use the CLI directly.")}))))
+
 (defn say-cmd
-  "Submit one prompt to a pane with a tested input contract."
+  "Submit one prompt to a pane with a tested input contract.
+
+   Refused before any job starts: the caller's own pane (the turn holding the
+   call is the turn the text would land in), and for an agy pane a draft at
+   its prompt or an open dialog — agy panes get the refusal at once, Claude
+   panes keep their job-level wait, which reports the same as a :skipped
+   step."
   [params]
   (let [h (h-of params)
         ref (:pane params)
         text (some-> (:text params) str str/trim not-empty)
-        row (when-not (str/blank? (str ref)) (resolve-one h ref))]
+        row (when-not (str/blank? (str ref)) (resolve-one h ref))
+        agy? #(= :agy (:provider %))
+        ident (caller/identity-of (:_caller_id params))]
     (cond
       (str/blank? (str ref)) (r/err :tmux/no-pane {:hint pane-hint})
       (nil? text) (r/err :tmux/no-text {:hint "text=<prompt>"})
       (nil? row) (r/err :tmux/no-such-pane {:pane ref})
+      (:unresolvable ident) (caller-refusal ident :say)
+      ;; Fail closed on the caller's own pane, for Claude and agy alike.
+      (own-pane? row (:token ident)) (own-pane-refusal row :say)
       (not (contains? (:capabilities row) :say))
       (r/err :tmux/unsupported-provider {:pane ref :provider (:provider row) :command :say
                                         :capabilities (:capabilities row)})
+      ;; An agy pane is refused before a job exists: it has no job-level
+      ;; re-read of its own and no wait to hide behind. Claude keeps its job,
+      ;; which waits the draft out and reports it as a :skipped step.
+      (and (agy? row) (:dialog row))
+      (r/err :tmux/open-dialog {:pane (:pane row) :dialog (:dialog row)
+                                :hint "a dialog is open; keys would answer it. Dismiss or answer it, then say again."})
+      (and (agy? row) (:input row))
+      (r/err :tmux/human-typing {:pane (:pane row) :input (:input row)
+                                 :hint "someone's text stands at the prompt; it is never typed over. Send or clear it, then say again."})
       :else (r/ok (start-job! ref :say (cond-> {:host h :text text
                                                 :wait-idle? (bool (:wait_idle params) true)}
                                          (bool (:supersede params) false) (assoc :supersede? true)
                                          (bool (:queue params) false) (assoc :queue? true)))))))
 
 (defn read-cmd
-  "Read a terminal screen. Claude panes can also return transcript text."
+  "Read a terminal screen. Claude panes can also return transcript text; agy
+   panes are read from their screen alone (it has no transcript this addon
+   reads) with `agy/screen` chrome stripping, and carry their screen facts."
   [params]
   (let [h (h-of params)
         ref (:pane params)
@@ -311,17 +349,23 @@
     (if-not row
       (r/err :tmux/no-such-pane {:pane ref :hint pane-hint})
       (let [lines (or (panes/capture h (:pane row) (+ n 30)) [])
-            claude? (= :claude (:provider row))
+            provider (:provider row)
+            claude? (= :claude provider)
+            agy? (= :agy provider)
             transcript (when (and claude? (:session-id row))
                          ((:transcript h) (:cwd row) (:session-id row)))]
-        (r/ok (cond-> {:pane (:pane row) :provider (:provider row)
+        (r/ok (cond-> {:pane (:pane row) :provider provider
                        :status (:status row) :capabilities (:capabilities row)
-                       :screen (if (and claude? (bool (:strip_chrome params) true))
-                                 (screen/body lines n)
-                                 (mapv screen/strip-ansi (take-last n lines)))}
+                       :screen (cond
+                                 (and agy? (bool (:strip_chrome params) true)) (agy/body lines n)
+                                 agy? (mapv agy/strip-ansi (take-last n lines))
+                                 (and claude? (bool (:strip_chrome params) true)) (screen/body lines n)
+                                 :else (mapv screen/strip-ansi (take-last n lines)))}
+                agy? (assoc :title (:title row) :busy? (:busy? row) :activity (:activity row)
+                            :input (:input row) :dialog (:dialog row) :screen-format :terminal)
                 claude? (assoc :name (:name row) :busy? (:busy? row)
                                :goal-active? (:goal-active? row) :goal-ended? (:goal-ended? row))
-                (not claude?) (assoc :title (:title row) :screen-format :terminal)
+                (not (or claude? agy?)) (assoc :title (:title row) :screen-format :terminal)
                 (and transcript (bool (:last_assistant params) true))
                 (assoc :last-assistant (panes/last-assistant-text transcript))))))))
 
@@ -385,8 +429,7 @@
       (caller-refusal (caller/identity-of caller) :answer)
 
       (own-pane? row (:token (caller/identity-of caller)))
-      (r/err :tmux/own-pane {:pane (:pane row) :name (:name row)
-                             :why "a session never answers its own menu or permission dialog"})
+      (own-pane-refusal row :answer)
       (not (contains? (:capabilities row) :answer))
       (r/err :tmux/unsupported-provider {:pane ref :provider (:provider row) :command :answer
                                         :capabilities (:capabilities row)})
@@ -400,7 +443,7 @@
 
 (def subcommands
   {"panes"   {:fn panes-cmd
-              :doc "Claude Code and Codex panes as data with provider and capabilities. pane_provider=all (default), claude or codex. Claude rows include session, context, busy/input and optional goal facts; Codex rows expose terminal identity with status unknown and read-screen capability only. Titles do not identify a Codex task. include_goal=true reads Claude goals."
+              :doc "Claude Code, Codex and agy (Antigravity CLI) panes as data with provider and capabilities. pane_provider=all (default), claude, codex or agy. Claude rows include session, context, busy/input and optional goal facts; Codex rows expose terminal identity with status unknown and read-screen only; agy rows expose terminal identity plus screen facts (status busy|idle|waiting, busy?, activity, input, dialog) and read-screen + say. Titles do not identify a Codex task; codex and agy are never joined to Claude session files. include_goal=true reads Claude goals."
               :params [:pane_provider :include_goal :socket_name]}
    "compact" {:fn compact-cmd
               :doc "Wait for rest, capture the /goal, send /compact, re-seed (default \"hive workflow catchup /caveman\"), restore the goal. pane=<ref,...> compacts those panes whatever their size; no pane = every pane over threshold (default 400000) minus exclude. Rest is a settled idle, except on a pane whose /goal is active: a /goal Stop hook restarts the next turn within a poll, so there the job reads the single turn boundary between turns (between_turns=auto, the default; true forces it, false forces the settled idle). Text someone left at a prompt is waited out up to input_timeout_ms (default 600000), never typed over; the job shows it under :waiting-on. A /goal pane that never rests (one turn looping on ss wait) is cut into by interrupt=auto (default) after interrupt_after_ms (default 300000), only while a read-only wait or no tool runs, never mid-write (git, ship land, kubectl apply) or over a draft; interrupt_via=force-send (default) queues /compact and sends it with C-x C-s, escape sends Esc first; interrupt=false waits as before. A stuck job: `tmux cancel job_id=<id>`. Your OWN pane is refused (a sweep leaves it out): compact yourself with `swarm steer self input=/compact then=<reseed> dry_run=false`. Background job; returns job ids."
@@ -412,10 +455,10 @@
               :doc "Arm or replace a pane's /goal WITHOUT compacting: goal=<text> replaces, goal_append=<text> extends the active one. Never waits for idle: Claude Code accepts /goal while a turn runs, so a busy /goal pane is set at once. A menu or permission dialog stops it :skipped :dialog (answer it with `tmux answer`); text at the prompt is waited out up to input_timeout_ms (not with wait_idle=false). Done only once the footer shows this goal active, else failed :goal-unconfirmed. Background job; job ends with goal-active-after?."
               :params [:pane :goal :goal_append :wait_idle :input_timeout_ms :supersede :socket_name]}
    "say"     {:fn say-cmd
-              :doc "Submit one prompt (text=) to a pane. Waits for a settled idle unless wait_idle=false; refuses (skipped, reason human-typing) when the prompt line holds text, and (skipped, reason open-dialog) while a menu or permission dialog is open or the session is :waiting; nothing lifts either. Job is done once the pane starts on it; read the answer later with `tmux read`. queue=true on a BUSY pane types the one line and presses Enter so Claude Code queues it for the model's next step, without interrupting; only with no dialog and an empty prompt (else skipped, naming why, nothing typed). The job reports delivery :queued (the composer emptied and Claude Code's Queued marker stands under the text), :unconfirmed (composer empty, no marker) or :not-queued, with the screen tail."
+              :doc "Submit one prompt (text=) to a Claude or agy pane. Refused at once, before any job, when the pane holds the caller's own session, when someone's text stands at its prompt (human-typing) and when a dialog is open (open-dialog) — nothing lifts either guard. Waits for a settled idle unless wait_idle=false. Job is done once the pane starts on it; read the answer later with `tmux read`. queue=true (Claude panes) on a BUSY pane types the one line and presses Enter so Claude Code queues it for the model's next step, without interrupting; only with no dialog and an empty prompt (else skipped, naming why, nothing typed). The job reports delivery :queued (the composer emptied and Claude Code's Queued marker stands under the text), :unconfirmed (composer empty, no marker) or :not-queued, with the screen tail."
               :params [:pane :text :wait_idle :queue :supersede :socket_name]}
    "read"    {:fn read-cmd
-              :doc "Read a Claude or Codex pane's last N screen lines (lines, default 40). Claude may include transcript last_assistant and strip_chrome (both default true). Codex returns terminal text without Claude parsing, transcript attribution or inferred busy/input state."
+              :doc "Read a Claude, Codex or agy pane's last N screen lines (lines, default 40). Claude may include transcript last_assistant and strip_chrome (both default true). Codex returns terminal text without Claude parsing, transcript attribution or inferred busy/input state. agy returns the same terminal text with its chrome stripped (strip_chrome, default true) plus its screen facts (status, busy?, activity, input, dialog); no transcript exists for it."
               :params [:pane :lines :strip_chrome :last_assistant :socket_name]}
    "answer"  {:fn answer-cmd
               :doc "Answer the Claude Code menu on pane=<%id> (a ref matching two panes is refused). option=<n|label>: printed number or exact label. Only a menu read positively (one ❯ row, consecutive numbers, a selection footer, no composer below) is answered; a checkbox menu is refused. Anything not positively an AskUserQuestion menu is a permission dialog: refused with its question and options to relay via `swarm ask`, answered only with permission=true and expect=<text in the dialog>. \"Don't ask again\" / \"allow all ... this session\" options are always refused, as are your own pane and a call without _caller_id. Sends the arrows, re-reads the pane, sends Enter only when the same menu shows with the highlight on the choice (else :menu-changed with keys sent); after Enter reports delivered? true, confirmed? and any next-menu. Every attempt is appended to ~/.local/state/hive-tmux/answers.edn and to an active pane job's steps; no job is started."
@@ -470,7 +513,7 @@
                                 ". Pane state as data and compaction that re-seeds and restores the /goal.")}})
 
 (def schema-ext
-  {"pane_provider" {:type "string" :enum ["all" "claude" "codex"] :description "[tmux panes] Provider inventory filter (default all); independent of the model provider parameter."}
+  {"pane_provider" {:type "string" :enum ["all" "claude" "codex" "agy"] :description "[tmux panes] Provider inventory filter (default all): claude, codex, agy (Antigravity CLI) or all; independent of the model provider parameter."}
    "pane"         {:anyOf [{:type "array" :items {:type "string"}} {:type "string"}] :description "[tmux compact] Pane ref(s), comma-separated: %3, 1:3.1, a session name or session id. Omit to sweep every pane over threshold."}
    "threshold"    {:type "integer" :description "[tmux compact] Context tokens at or above which a pane is compacted (default 400000)."}
    "reseed"       {:type "string" :description "[tmux compact] Prompt sent after /compact (default \"hive workflow catchup /caveman\"; empty string sends none)."}
