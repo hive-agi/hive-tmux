@@ -159,6 +159,9 @@
         st (watch/start! (merge {:parent "coordinator:72216f39" :host (pane-host rows) :interval-ms 3600000
                                  :panes-fn (fn [_] @rows)
                                  :idle-capacity? false ; stub ports only: no host pulse or board
+                                 ;; These tests tick by hand: no loop may tick the same
+                                 ;; watcher beside them (a second tick double-emits).
+                                 :spawn-loop! (fn [_loop] nil)
                                  :shout-fn (fn [a e d] (swap! shouts conj [a e d]) true)
                                  :evidence-fn (fn [r] (when (= sid (:session-id r)) {:wrapped-at 10000000}))
                                  :silencer (fn [r] (swap! silenced conj (:session-id r)) {:ok true})
@@ -166,6 +169,26 @@
                                  :start-job! (fn [pane opts] (swap! started conj [pane opts]) {:job-id "cc-auto" :pane pane})}
                                 (dissoc o :lease)))]
     {:st st :shouts shouts :started started :silenced silenced :lease lease}))
+
+(deftest the-tick-loop-is-a-port-so-a-hand-tick-never-races-it
+  ;; Release run 47839140590: the default loop ticked once at start beside the
+  ;; test's own tick!, and two overlapping ticks of one watcher both shouted
+  ;; compact-ready. The loop is handed to :spawn-loop!; nothing else ticks.
+  (let [spawned (atom [])
+        rows (atom [(row {:ctx-tokens 300000})])
+        {:keys [shouts]} (start rows :spawn-loop! (fn [loop] (swap! spawned conj loop) nil))]
+    (try
+      (is (= 1 (count @spawned)) "start! hands its tick loop to :spawn-loop!, once")
+      (is (fn? (first @spawned)))
+      (is (zero? (:ticks (watch/status))) "no tick ran: the port did not run the loop")
+      (watch/tick! (#'watch/current))
+      (reset! rows [(row {})])
+      (watch/tick! (#'watch/current))
+      (is (= 2 (:ticks (watch/status))) "only the hand ticks ran")
+      (is (= 1 (count (filter #(= :compact-ready (second %)) @shouts))))
+      (finally (watch/stop!)))
+    (testing "the loop it was handed ends once the watcher is stopped"
+      (is (nil? ((first @spawned)))))))
 
 (deftest auto-compact-is-owned-by-one-compactor
   (let [lease (mem-lease {:owner "coordinator:593a2651" :renewed-ms 1000})
