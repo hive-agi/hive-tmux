@@ -344,6 +344,20 @@
                      (if (get-in row [:agents-view :exited?]) "exited" "is not attached")
                      ". Nothing was typed. Resume it (Enter on its row), then start the job again.")}))
 
+(defn- mismatch-hint
+  "What to change when the composer did not hold TEXT back (Enter unpressed).
+   Text with newlines is pasted, and Claude Code may show it collapsed as
+   `[Pasted text]`, so the command it starts never runs: the fix is to send
+   it as one line. One line is typed as literal keys; a mismatch there is not
+   about its length."
+  [text]
+  (if (str/includes? (str text) "\n")
+    (str "Enter was not pressed: the command spans several lines and the composer "
+         "did not hold it as typed. Clear the composer, shorten it to one line, "
+         "then start the job again.")
+    (str "Enter was not pressed: the composer does not hold the command as typed. "
+         "Clear it, then start the job again.")))
+
 (defn- deliver!
   "Type TEXT once the prompt is free (no one's text there, pane idle); true
    when it was submitted. Text someone left at the prompt is never typed over:
@@ -404,7 +418,7 @@
           (do (step! state step-key {:sent text}) true)
           (fail! state :composer-mismatch
                  {:during step-key :pane pane-id :expected text :composer composer
-                  :hint "Enter was not pressed: the composer does not hold the command as typed. Clear it, then start the job again."}))))))
+                  :hint (mismatch-hint text)}))))))
 
 (defn- reseed-and-settle!
   "Send the re-seed TEXT, an intermediate step, and wait for the turn it

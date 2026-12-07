@@ -519,7 +519,7 @@
    "reseed"       {:type "string" :description "[tmux compact] Prompt sent after /compact (default \"hive workflow catchup /caveman\"; empty string sends none)."}
    "restore_goal" {:type "boolean" :description "[tmux compact] Re-send the pane's /goal after the re-seed (default true)."}
    "clear_goal"   {:type "boolean" :description "[tmux compact] On a busy /goal pane, capture the goal and type /goal clear first (accepted while busy), so its Stop hook lets the turn end; then a settled idle, /compact, the re-seed (done once seen working) and the goal back. Any stop after the clear sends the goal back. Default false: interrupt=auto handles a never-resting pane."}
-   "instructions" {:type "string" :description "[tmux compact] Text after /compact, as Claude Code's compaction instructions."}
+   "instructions" {:type "string" :description "[tmux compact] Text after /compact, as Claude Code's compaction instructions. Must be ONE short line: text with newlines is pasted, the composer does not hold the command as typed, and the job fails :composer-mismatch with Enter unpressed."}
    "exclude"      {:anyOf [{:type "array" :items {:type "string"}} {:type "string"}] :description "[tmux compact|watch start] Pane refs to skip (e.g. your own pane): a JSON array, a comma-separated string or one ref."}
    "force"        {:type "boolean" :description "[tmux compact] Compact even under threshold."}
    "dry_run"      {:type "boolean" :description "[tmux compact] List what would be compacted; start nothing."}
