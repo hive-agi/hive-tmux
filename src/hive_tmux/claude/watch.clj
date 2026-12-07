@@ -331,7 +331,7 @@
 
 (defn running? [] (boolean (some-> @watcher deref :running?)))
 
-(def ^:private port-keys [:host :shout-fn :evidence-fn :silencer :lease :start-job! :panes-fn :idle-ports])
+(def ^:private port-keys [:host :shout-fn :evidence-fn :silencer :lease :start-job! :panes-fn :idle-ports :spawn-loop!])
 
 (defn stop!
   "Stop the watcher, releasing the compactor lease it holds. Returns its last
@@ -359,7 +359,9 @@
    unless :takeover?), :idle-ms / :recheck-ms (idle-capacity), :idle-ports
    (the idle-capacity ports; default `idle-capacity/default-ports`),
    :idle-capacity? false (turn that sense off), and the ports :host :shout-fn
-   :evidence-fn :lease :silencer :start-job! (tests; the defaults read the host)."
+   :evidence-fn :lease :silencer :start-job! (tests; the defaults read the host),
+   and :spawn-loop! (thunk -> runs the tick loop; default `future-call`; a test
+   that ticks by hand passes one that does not run it, so no two ticks overlap)."
   [{:keys [parent auto-compact? takeover?] :as opts}]
   (when (str/blank? (str parent))
     (throw (ex-info "watch needs parent: the agent id that should hear the senses" {:type :tmux/no-parent})))
@@ -386,13 +388,18 @@
           ;; dies mid-watch still leaves the next boot something to re-arm from.
           (persist! opts (:options-path opts))
           (reset! watcher w)
-          (future
-            (while (:running? @w)
-              (try (tick! w)
-                   (catch Throwable t
-                     (swap! w assoc :last-error (.getMessage t))
-                     (log/warn "[claude-watch] tick failed" (.getMessage t))))
-              (Thread/sleep (long (:interval-ms opts)))))
+          ;; The loop is the ONLY ticker of W: `tick!` reads the states and
+          ;; writes the next ones back, so two ticks of one watcher must never
+          ;; overlap. A test that drives `tick!` by hand passes a :spawn-loop!
+          ;; that does not run the loop, instead of racing it.
+          ((or (:spawn-loop! opts) future-call)
+           (fn []
+             (while (:running? @w)
+               (try (tick! w)
+                    (catch Throwable t
+                      (swap! w assoc :last-error (.getMessage t))
+                      (log/warn "[claude-watch] tick failed" (.getMessage t))))
+               (Thread/sleep (long (:interval-ms opts))))))
           (-> @w (dissoc :host :states :ic-states) (update :opts #(apply dissoc % port-keys))))))))
 
 (defn status []

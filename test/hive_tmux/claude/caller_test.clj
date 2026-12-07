@@ -124,6 +124,7 @@
   (let [rows (atom [(assoc row :ctx-tokens 300000)])
         started (atom [])]
     (watch/start! {:parent parent :interval-ms 3600000 :auto-compact? true :idle-capacity? false
+                   :spawn-loop! (fn [_loop] nil) ; ticked by hand: no loop beside it
                    :host {:tmux! (fn [& _] {:exit 1 :out "" :err ""}) :sessions (fn [] [])
                           :transcript (fn [_ _] nil) :sleep! (fn [_])
                           :now-ms (let [t (atom 0)] #(swap! t + 1000))}
