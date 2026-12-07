@@ -6,7 +6,8 @@
             [clojure.test :refer [deftest is testing]]
             [hive-tmux.claude.compact :as compact]
             [hive-tmux.claude.compact-test :as ct]
-            [hive-tmux.claude.composer :as composer]))
+            [hive-tmux.claude.composer :as composer]
+            [hive-tmux.claude.registry :as registry]))
 
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
 ;;
@@ -102,6 +103,23 @@
         (is (str/starts-with? (get-in job [:error :expected]) "/compact keep:"))
         (is (not (enter-pressed? state)) "Enter was never pressed")
         (is (empty? (:sent @state))))))
+  (testing "the hint of a multi-line instruction says to shorten it to one line"
+    ;; Card 20261204120538-7eafb9b3: the hint said only "Clear it, then start
+    ;; the job again", so the caller retried the same refused text.
+    (let [{:keys [state host]} (ct/scripted-host {:tokens 450000 :goal? false})]
+      (swap! state assoc :collapse-paste? true)
+      (let [job (compact/start! "%9" (assoc ct/fast :host host :instructions "keep:\n- the plan\n- the cards"))
+            hint (get-in job [:error :hint])]
+        (is (= :composer-mismatch (:reason job)))
+        (is (string? hint))
+        (is (str/includes? hint "shorten it to one line") hint)
+        (is (not (re-find #"\d" hint)) "no character limit is stated: none was measured"))))
+  (testing "a one-line command that was not held back is not told to shorten itself"
+    ;; One line goes as literal keys and is never collapsed; a mismatch there
+    ;; (a dropped slash) is not about length.
+    (let [hint (#'compact/mismatch-hint "/compact keep the plan")]
+      (is (string? hint))
+      (is (not (str/includes? hint "one line")) hint)))
   (testing "the same instructions shown whole are submitted"
     (let [{:keys [state host]} (ct/scripted-host {:tokens 450000 :goal? false})
           job (compact/start! "%9" (assoc ct/fast :host host :instructions "keep:\n- the plan"))]
@@ -113,3 +131,11 @@
       (let [job (compact/start! "%9" (assoc ct/fast :host host :kind :say :text "line one\nline two"))]
         (is (= :done (:status job)))
         (is (= ["[Pasted text #1 +2 lines]"] (:sent @state)) "a collapsed prompt is still that prompt")))))
+
+(deftest the-instructions-param-says-one-short-line
+  ;; Card 20261204120538-7eafb9b3: the schema gave no guidance, so callers
+  ;; sent multi-line instructions that the composer refused.
+  (let [desc (get-in registry/schema-ext ["instructions" :description])]
+    (is (str/includes? desc "ONE short line") desc)
+    (is (str/includes? desc ":composer-mismatch") desc)
+    (is (not (re-find #"\d" desc)) "no character limit is stated: none was measured")))
