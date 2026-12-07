@@ -130,6 +130,7 @@
                                  :transcript (fn [_ _] nil) :sleep! (fn [_])
                                  :now-ms (let [t (atom 0)] #(swap! t + 1000))}
                           :panes-fn (fn [_] @rows) :idle-capacity? false
+                          :spawn-loop! (fn [_loop] nil) ; ticked by hand: no loop beside it
                           :shout-fn (fn [& _] true)
                           :evidence-fn (fn [_] {:wrapped-at 10000000})
                           :silencer (fn [_] {:ok true})
