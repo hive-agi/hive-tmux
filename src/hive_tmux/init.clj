@@ -12,6 +12,7 @@
             [hive-tmux.python.bridge :as py-bridge]
             [hive-tmux.state :as tmux-state]
             [hive-tmux.swarm-bridge :as swarm-bridge]
+            [hive-tmux.resolve :refer [try-resolve]]
             [hive-tmux.vessel :as vessel]
             [hive-dsl.result :refer [guard rescue]]
             [taoensso.timbre :as log]
@@ -26,12 +27,6 @@
 ;; =============================================================================
 ;; Resolution Helpers
 ;; =============================================================================
-
-(defn- try-resolve
-  "Attempt to resolve a fully-qualified symbol. Returns var or nil.
-   Uses guard instead of raw try-catch."
-  [sym]
-  (guard Exception nil (requiring-resolve sym)))
 
 ;; =============================================================================
 ;; IAddon Implementation
