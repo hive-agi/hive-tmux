@@ -65,9 +65,13 @@
     (is (= :done (:status job)) (pr-str (dissoc job :steps)))
     (is (= :pane-busy-after-compact (:reason job)))
     (is (nil? (:error job)))
-    (is (= ["/compact"] (:sent pane)))
-    (is (= [reseed (str "/goal " gp/goal-text)] (:unsent job)))
-    (is (true? (:reseed-pending job)))))
+    ;; The re-seed is queued behind the busy turn (friction 20261123123450);
+    ;; only the goal, which is already in force, stays unsent.
+    (is (= ["/compact"] (:sent pane)) "nothing is typed as a turn into the working pane")
+    (is (= [reseed] (:queued pane)) "the re-seed waits in Claude Code's queue")
+    (is (true? (:reseed-delivered job)))
+    (is (= [(str "/goal " gp/goal-text)] (:unsent job)))
+    (is (nil? (:reseed-pending job)))))
 
 (defn- busy-after-reseed-goal-cleared
   "The compaction cleared the goal, and the re-seed's turn never ends."

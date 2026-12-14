@@ -64,6 +64,20 @@
     (is (= "waiting" (:tmux-status (watch/row-data (row {:status :waiting})))))
     (is (= "pane_status" (sense/detail-keys :tmux-status)))))
 
+(deftest pane-idle-is-rate-limited-per-pane-when-the-clock-is-known
+  ;; Friction 20261121213309-4d98a87e: a pane flickering busy and idle fired
+  ;; :pane-idle 30 times an hour and buried the real senses.
+  (let [spell [[(row {:busy? true})] [(row {})] [(row {})]]
+        run (fn [step-ms refire]
+              (loop [states {} t 0 n 0 [rows & more] (cons [(row {})] (apply concat (repeat 3 spell)))]
+                (if-not rows
+                  n
+                  (let [{s :states evs :events} (watch/step states rows {:threshold 400000 :now t :idle-refire-ms refire})]
+                    (recur s (+ t step-ms) (+ n (count (filter #(= :pane-idle (first %)) evs))) more)))))]
+    (is (= 1 (run 5000 600000)) "three quick spells inside the window yield one event")
+    (is (= 3 (run 5000 0)) "a zero window keeps every spell")
+    (is (= 3 (run 400000 600000)) "spells further apart than the window each fire")))
+
 (deftest excluded-panes-are-never-tracked
   (is (empty? (run-ticks [[(row {})] [(row {:busy? true})] [(row {})] [(row {})]]
                          :o (assoc opts :exclude ["peer"])))))

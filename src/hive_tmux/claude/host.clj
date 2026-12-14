@@ -24,6 +24,8 @@
      :tmux!        (argv) or (argv stdin) -> {:exit int :out str :err str}
      :sessions     () -> [session-map ...]  (sessions/<pid>.json, parsed, keys keywordized)
      :transcript   (cwd session-id) -> [line ...] or nil
+     :pid-procs    (pids) -> {pid {:tty \"/dev/pts/N\" :command \"claude\"}}; optional, a host without it
+                   never finds a Claude session behind a shell pane
      :sleep!       (ms) -> nil
      :now-ms       () -> epoch ms"
   [:map
@@ -57,6 +59,31 @@
 (defn- tmux-argv [socket-name argv]
   (into (if socket-name ["tmux" "-L" socket-name] ["tmux"]) argv))
 
+(defn parse-ps-procs
+  "OUT of `ps -o pid=,tty=,comm= -p ...` as {pid {:tty \"/dev/<tty>\" :command c}}.
+   A process with no controlling terminal (`?`, `-`, `??`) is left out."
+  [out]
+  (into {}
+        (keep (fn [line]
+                (let [[pid tty command] (str/split (str/trim (str line)) #"\s+" 3)]
+                  (when (and pid tty
+                             (re-matches #"\d+" pid)
+                             (not (#{"?" "??" "-"} tty)))
+                    [(parse-long pid) {:tty (str "/dev/" tty) :command command}]))))
+        (str/split-lines (str out))))
+
+(defn- ps-procs
+  "The controlling terminal and command of each live pid in PIDS,
+   {pid {:tty \"/dev/pts/N\" :command \"claude\"}}. One read-only `ps`; a dead pid
+   is simply absent, a failed `ps` is {}."
+  [pids]
+  (let [pids (vec (distinct (filter integer? pids)))]
+    (if (empty? pids)
+      {}
+      (guard Exception {}
+             (parse-ps-procs
+              (:out (shell/sh "ps" "-o" "pid=,tty=,comm=" "-p" (str/join "," pids))))))))
+
 (defn cli-host
   "The real adapter. OPTS: :socket-name (tmux -L), :claude-home."
   ([] (cli-host {}))
@@ -75,6 +102,7 @@
                       (when (.isFile f)
                         (with-open [r (io/reader f)]
                           (vec (line-seq r))))))
+      :pid-procs ps-procs
       :sleep! (fn [ms] (Thread/sleep (long ms)))
       :now-ms (fn [] (System/currentTimeMillis))})))
 
