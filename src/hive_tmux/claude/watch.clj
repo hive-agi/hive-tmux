@@ -42,7 +42,10 @@
 ;;
 ;; SPDX-License-Identifier: MIT
 
-(def defaults {:interval-ms 5000 :threshold 400000 :evidence-interval-ms 30000})
+(def defaults {:interval-ms 5000 :threshold 400000 :evidence-interval-ms 30000
+               ;; A pane that flickers busy and idle fires :pane-idle once per this
+               ;; many ms at most (friction 20261121213309-4d98a87e: 30 rows an hour).
+               :idle-refire-ms 600000})
 
 ;;; Promote
 
@@ -66,7 +69,7 @@
    :compact-ready fires once per spell over the threshold, when
    `ready/verdict` holds on ROW with EVIDENCE (pane id -> evidence, read by
    the boundary for that session)."
-  [prev row {:keys [threshold now evidence]}]
+  [prev row {:keys [threshold now evidence idle-refire-ms]}]
   (let [prev (when-not (and prev (:session-id prev) (:session-id row)
                             (not= (:session-id prev) (:session-id row)))
                prev)
@@ -74,7 +77,10 @@
         idle (compact/idle? row)
         streak (if idle (inc (:idle-streak prev 0)) 0)
         worked (boolean (or (:worked? prev) (:busy? row)))
-        idle-event? (and (not seed?) worked (= 2 streak))
+        idle-due? (or (nil? (:idle-fired-at prev)) (nil? now) (nil? idle-refire-ms)
+                      (>= (- now (:idle-fired-at prev)) idle-refire-ms))
+        idle-seen? (and (not seed?) worked (= 2 streak))
+        idle-event? (and idle-seen? idle-due?)
         goal-ended? (and (not seed?)
                          (or (and (:goal-active? prev) (false? (:goal-active? row))
                                   ;; an unreadable screen says false too; a count proves it was read
@@ -92,7 +98,8 @@
             (ready/verdict row threshold crossed (get evidence (:pane row))))
         ready? (boolean (:ready? v))]
     [{:idle-streak streak
-      :worked? (if idle-event? false worked)
+      :worked? (if idle-seen? false worked)
+      :idle-fired-at (if idle-event? now (:idle-fired-at prev))
       :goal-active? (:goal-active? row)
       :goal-ended? (:goal-ended? row)
       :waiting? waiting

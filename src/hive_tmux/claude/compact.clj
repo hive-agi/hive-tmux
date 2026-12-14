@@ -151,6 +151,22 @@
   (when (and (some? before-count) (> (count boundaries) before-count))
     {:by :compact-boundary :tokens (:post-tokens (peek boundaries))}))
 
+(defn compacted-screen-count
+  "How many `Conversation compacted` lines LINES (a capture of the pane,
+   escapes kept or not) show: Claude Code draws one when a /compact finished.
+   A third proof beside the context drop and the transcript boundary, for a
+   pane whose context count and transcript cannot be read (friction
+   20261124131625-612514ed: the pane showed it and the job stayed :running)."
+  [lines]
+  (count (filter #(str/includes? (str/lower-case (screen/strip-ansi %)) "onversation compacted") lines)))
+
+(defn screen-compacted
+  "Evidence that a compaction finished after the BEFORE-COUNT `Conversation
+   compacted` lines the pane showed when /compact was sent. {:by :screen}, or nil."
+  [before-count lines]
+  (when (and (some? before-count) (> (compacted-screen-count lines) before-count))
+    {:by :screen}))
+
 (defn cancelled?
   "Has JOB been cancelled? Terminal: nothing the job's runner writes after
    it may change its status (`job-consistent?`, the state atom's validator,
@@ -162,10 +178,14 @@
   "May JOB (a job value) be cancelled now? {:cancel? true}, or a refusal:
    :already-typed with the :step that typed first (a keystroke reached the
    pane, so cancelling would leave half a command there), :already-cancelled,
-   or :not-active with the job's :status (it ended on its own)."
+   or :not-active with the job's :status (it ended on its own). A job that
+   recorded :compacted has finished the step that typed: what is left is the
+   re-seed, so it may be cancelled and the pane re-seeded by a say (friction
+   20261124131625-612514ed)."
   [job]
   (cond (cancelled? job) {:refuse :already-cancelled}
-        (:typed-step job) {:refuse :already-typed :step (:typed-step job)}
+        (and (:typed-step job) (not (and (:compacted? job) (#{:queued :running} (:status job)))))
+        {:refuse :already-typed :step (:typed-step job)}
         (not (#{:queued :running} (:status job))) {:refuse :not-active :status (:status job)}
         :else {:cancel? true}))
 
@@ -185,6 +205,17 @@
   (cond (cancelled? job) job
         (:typed-step job) job
         :else (assoc job :typed-step step-key)))
+
+(defn session-moved?
+  "Does ROW show another Claude session than the one JOB was queued on? Pane
+   ids (%N) are reused after a restart, so a job follows a pane only while it
+   shows the same session (friction 20261121215246-181557dd). False when
+   either side has no session id (agy panes, an unread row), and once the
+   job recorded :compacted: it has done its work and what is left is the
+   re-seed of the pane it compacted."
+  [job row]
+  (let [was (:session-id job) now (:session-id row)]
+    (boolean (and was now (not (:compacted? job)) (not= was now)))))
 
 (defn job-consistent?
   "The job invariant a job's state atom validates: once cancelled (it carries
@@ -344,6 +375,17 @@
                      (if (get-in row [:agents-view :exited?]) "exited" "is not attached")
                      ". Nothing was typed. Resume it (Enter on its row), then start the job again.")}))
 
+(defn- moved-stop!
+  "Stop the job :skipped :session-changed: the pane it was queued on now shows
+   another Claude session (pane ids are reused after a restart), so nothing is
+   typed into someone else's session. After the compaction it is advisory."
+  [state pane-id row step-key]
+  (stop! state :skipped :session-changed
+         {:during step-key :pane pane-id :queued-session (:session-id @state)
+          :session-now (:session-id row) :last (screen-state row)
+          :hint (str pane-id " now shows session " (:session-id row) ", not " (:session-id @state)
+                     " the job was queued on. Nothing was typed. Read `tmux panes`, then queue the job again.")}))
+
 (defn- mismatch-hint
   "What to change when the composer did not hold TEXT back (Enter unpressed).
    Text with newlines is pasted, and Claude Code may show it collapsed as
@@ -391,6 +433,9 @@
         row (when-not (human-guard row) row)]
     (cond
       (cancelled? @state) false
+
+      (session-moved? @state (or row row0))
+      (do (moved-stop! state pane-id (or row row0) step-key) false)
 
       (and (not row) (:agents-view (or (poll/observe h ref) row0)))
       (do (exited-stop! state pane-id (or (poll/observe h ref) row0) step-key) false)
@@ -510,13 +555,15 @@
                       #(deliver! h state ref pane-id text :compact opts)))
   ([h state ref pane-id text before opts send!]
    (let [{:keys [now-ms sleep!]} h
-         n0 (some-> (boundaries-of h (poll/observe h ref)) count)]
+         n0 (some-> (boundaries-of h (poll/observe h ref)) count)
+         s0 (some-> (panes/capture h pane-id 200) compacted-screen-count)]
      (when (send!)
        (let [deadline (+ (now-ms) (:step-timeout-ms opts))
              evidence (loop []
                         (let [row (poll/observe h ref)
                               ev (or (ctx-drop before row (:drop-ratio opts))
-                                     (boundary-seen n0 (boundaries-of h row)))]
+                                     (boundary-seen n0 (boundaries-of h row))
+                                     (screen-compacted s0 (panes/capture h pane-id 200)))]
                           (cond ev ev
                                 (>= (now-ms) deadline) nil
                                 :else (do (sleep! (:poll-ms opts)) (recur)))))]
@@ -626,8 +673,10 @@
    draft: it is sent first (`flush-queued!`), then /compact is typed. An
    unsent draft never gets here: `interrupt/verdict` holds on it."
   [{:keys [tmux! sleep!] :as h} state pane-id text row verdict]
-  (if (cancelled? (swap! state claim-typing :interrupt))
-    false
+  (cond
+    (cancelled? (swap! state claim-typing :interrupt)) false
+    (session-moved? @state row) (do (moved-stop! state pane-id row :interrupt) false)
+    :else
     (let [flushed (flush-queued! h state pane-id)
           ;; A /compact already in the queue (an earlier attempt) went out
           ;; with the flush: typing a second one would compact twice.
@@ -747,6 +796,8 @@
                                              :else {:restored? false :goal goal
                                                     :why (select-keys @probe [:reason :error])})))))))
 
+(declare queue-reseed!)
+
 (defn compact!
   "Compact the pane REF names, through host H, recording progress in STATE
    (an atom). OPTS: see `defaults`, plus :force? (ignore the threshold),
@@ -784,6 +835,9 @@
     (cond
       (nil? start)
       (fail! state :no-such-pane {:ref ref})
+
+      (session-moved? @state start)
+      (moved-stop! state (:pane start) start :start)
 
       (not (or (:force? opts) (due? start (:threshold opts))))
       (swap! state assoc :status :skipped :reason :under-threshold)
@@ -837,8 +891,13 @@
                 verdict (:interrupt gate)
                 captured (if cleared?
                            (when (:restore-goal? opts) pre-captured)
-                           (when (and (:restore-goal? opts) (:goal-active? ready) (:session-id ready))
-                             (panes/goal-text (or ((:transcript h) (:cwd ready) (:session-id ready)) []))))
+                           (or (when (and (:restore-goal? opts) (:goal-active? ready) (:session-id ready))
+                                 (panes/goal-text (or ((:transcript h) (:cwd ready) (:session-id ready)) [])))
+                               ;; The goal the pane had when the job was queued: a
+                               ;; goal that ended at the wrap turn's boundary is
+                               ;; gone by now, and the job still brings it back.
+                               (when (and (:restore-goal? opts) (not (:goal-active? ready)))
+                                 (:queue-goal @state))))
                 goal (goal-after opts captured)
                 reseed (if looped?
                          ;; The goal text rides in the re-seed too (`goal-reseed`).
@@ -889,7 +948,8 @@
                                                           #(force-send! h state pane-id text ready verdict)))]
               (cond
                 (and (nil? row) (seq sends))
-                (swap! state compacted-end :pane-busy-after-compact nil (screen-state (poll/observe h ref)))
+                (do (when reseed (queue-reseed! h state ref pane-id reseed))
+                    (swap! state compacted-end :pane-busy-after-compact nil (screen-state (poll/observe h ref))))
 
                 ;; The last send restarts work: it ends the job once acknowledged.
                 :else
@@ -937,6 +997,7 @@
            :tokens-before (:ctx-tokens start) :between-turns? (:between-turns? opts))
     (cond
       (nil? start) (fail! state :no-such-pane {:ref ref})
+      (session-moved? @state start) (moved-stop! state (:pane start) start :start)
       (:agents-view start) (exited-stop! state (:pane start) start :start)
       ;; A dialog is reported at once, never waited out as if it were work.
       (open-dialog? start) (dialog-stop! state (:pane start) start :start)
@@ -1001,6 +1062,27 @@
                 (step! state :queue (assoc (select-keys outcome [:delivery]) :sent text))
                 (swap! state merge {:status :done :delivered (= :queued (:delivery outcome))}
                        outcome))))))))
+
+(defn- queue-reseed!
+  "The compaction ran but the pane went busy again before the re-seed could
+   be typed (a restored or surviving /goal restarts the turn): queue the
+   one-line RESEED for the model's next step, the way `say queue=true` does
+   (`queue-say!`, which refuses a dialog, a draft or a slash command and then
+   types nothing). Delivered, the :reseed step is recorded as sent (so
+   :reseed-pending is not set) with :reseed-delivered true; otherwise
+   :reseed-delivered is false and why is under :reseed-queue-refused."
+  [h state ref pane-id reseed]
+  (let [row (poll/observe h ref)
+        probe (atom {:status :running :pane pane-id :steps []})]
+    (when (and row (not (str/includes? reseed "\n")))
+      (guard Throwable nil (queue-say! h probe row reseed {})))
+    ;; :unconfirmed: the line was typed and submitted, the composer is empty,
+    ;; but no queued marker proves it; resending would double it.
+    (if (#{:queued :unconfirmed} (:delivery @probe))
+      (do (step! state :reseed {:sent reseed :via :queue})
+          (swap! state assoc :reseed-delivered (if (= :queued (:delivery @probe)) true :unconfirmed)))
+      (swap! state assoc :reseed-delivered false
+             :reseed-queue-refused (or (:reason @probe) (:delivery @probe) :not-attempted)))))
 
 (defn say!
   "Submit OPTS :text to the pane REF names as one prompt. Waits for a settled
@@ -1187,7 +1269,15 @@
       :else
       (let [job (cond-> (assoc (new-job ref (dissoc opts :on-end :supersede?)) :kind kind)
                   (:cancelled? superseded) (assoc :superseded (:job-id blocking)))
-            state (atom (assoc job :pane (:pane row))
+            ;; What the pane was at queue time: its session (`session-moved?`)
+            ;; and, for a compaction, the goal it had (`compact!` restores it
+            ;; when the goal ended before the job could read it).
+            queue-goal (when (and (= :compact kind) (:goal-active? row) (:session-id row))
+                         (guard Exception nil
+                           (panes/goal-text (or ((:transcript h) (:cwd row) (:session-id row)) []))))
+            state (atom (cond-> (assoc job :pane (:pane row))
+                          (:session-id row) (assoc :session-id (:session-id row))
+                          queue-goal (assoc :queue-goal queue-goal))
                         :meta {:on-end on-end}
                         :validator job-consistent?)
             follow (or (:pane row) ref)
