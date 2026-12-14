@@ -183,10 +183,14 @@
     (is (true? (:compacted? job)))
     (is (= :compact-boundary (:compacted-by job)))
     (is (= 28446 (:tokens-after-compact job)) "the boundary's postTokens")
-    (is (= ["/compact"] (:sent @state)) "nothing is typed into the pane the outside prompt keeps busy")
+    ;; The pane stays busy, so the re-seed is not typed as a turn: it is queued
+    ;; for the model's next step (`say queue=true`), and the job says so.
+    (is (= ["/compact" "catchup then resume"] (:sent @state)))
     (is (= :pane-busy-after-compact (:reason job)))
-    (is (= ["catchup then resume"] (:unsent job)) "the supervisor is told what was not delivered")
-    (is (= :compacted (:step (last (:steps job)))))))
+    (is (nil? (:unsent job)) "the re-seed went out through the queue")
+    (is (nil? (:reseed-pending job)))
+    (is (some? (:reseed-delivered job)) "the supervisor is told how the re-seed went")
+    (is (some #(= :compacted (:step %)) (:steps job)))))
 
 (deftest a-compaction-proven-by-the-token-drop-still-reseeds
   (let [{:keys [state host]} (scripted-host {:tokens 450000 :goal? false})

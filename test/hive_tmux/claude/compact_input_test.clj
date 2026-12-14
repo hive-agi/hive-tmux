@@ -50,7 +50,7 @@
                                       (doseq [j (compact/jobs) :when (= :running (:status j))]
                                         (some->> (:waiting-on j) (swap! seen-waiting conj)))
                                       (sleep! ms))))]
-    (swap! state assoc :human draft :human-sends-in 4)
+    (swap! state assoc :human draft :human-sends-in 5)
     (let [job (compact/start! "%9" (assoc ct/fast :host host))]
       (is (= :done (:status job)) (pr-str (dissoc job :steps)))
       (is (= [draft] (:human-sent @state)))
