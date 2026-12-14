@@ -151,46 +151,54 @@
         lines))
 
 (defn pane-row
-  "One pane's row from its tmux PANE map, its SCREEN facts and SESSIONS."
-  [pane facts sessions]
-  (let [title-name (screen/title-name (:title pane))
-        names (distinct (remove nil? [(:footer-name facts) title-name]))
-        [name* joined] (or (some (fn [name]
-                                   (when-let [joined (join-session sessions name (:cwd pane))]
-                                     [name joined]))
-                                 names)
-                           [(first names) nil])
-        {:keys [session ambiguous?]} joined
-        status (some-> (:status session) keyword)]
-    (cond-> {:pane (:pane pane)
-             :target (:target pane)
-             :name name*
-             :cwd (or (:cwd session) (:cwd pane))
-             :session-id (:sessionId session)
-             :job-id (:jobId session)
-             :pid (:pid session)
-             :kind (:kind session)
-             :status status
-             :ctx-tokens (:ctx-tokens facts)
-             :busy? (boolean (or (:busy? facts) (= :busy status)))
-             :goal-active? (:goal-active? facts)
-             :goal-ended? (boolean (:goal-ended? facts))
-             :goal-age (:goal-age facts)
-             :activity (:activity facts)
-             :vim-mode (:vim-mode facts)
-             :input (:input facts)
-             :suggestion (:suggestion facts)
-             :dialog (:dialog facts)
-             :tty (not-empty (:tty pane))}
-      ;; The /goal Stop-hook loop (card 20261122170735-7c6f5ad3). Only set
-      ;; when the screen shows it; :goal is the goal TEXT (`panes`
-      ;; :include-goal?), so the footer's goal state is :goal-status.
-      (:goal-status facts) (assoc :goal-status (:goal-status facts))
-      (:agents-view facts) (assoc :agents-view (:agents-view facts))
-      (:stop-hook-running? facts) (assoc :stop-hook-running? true)
-      (:goal-continuing? facts) (assoc :goal-continuing? true)
-      ambiguous? (assoc :ambiguous? true)
-      (nil? session) (assoc :unjoined? true))))
+  "One pane's row from its tmux PANE map, its SCREEN facts and SESSIONS.
+   TTY-SESSION, when given, is {:session :ambiguous?} of the live session whose
+   process owns the pane's tty: the join of last resort, used when no name
+   joins (a shell pane that hides a running session has no footer to name it)."
+  ([pane facts sessions] (pane-row pane facts sessions nil))
+  ([pane facts sessions tty-session]
+   (let [title-name (screen/title-name (:title pane))
+         names (distinct (remove nil? [(:footer-name facts) title-name]))
+         [name* joined] (or (some (fn [name]
+                                    (when-let [joined (join-session sessions name (:cwd pane))]
+                                      [name joined]))
+                                  names)
+                            (when tty-session
+                              [(or (first names) (get-in tty-session [:session :name]))
+                               (assoc tty-session :via-tty? true)])
+                            [(first names) nil])
+         {:keys [session ambiguous? via-tty?]} joined
+         status (some-> (:status session) keyword)]
+     (cond-> {:pane (:pane pane)
+              :target (:target pane)
+              :name name*
+              :cwd (or (:cwd session) (:cwd pane))
+              :session-id (:sessionId session)
+              :job-id (:jobId session)
+              :pid (:pid session)
+              :kind (:kind session)
+              :status status
+              :ctx-tokens (:ctx-tokens facts)
+              :busy? (boolean (or (:busy? facts) (= :busy status)))
+              :goal-active? (:goal-active? facts)
+              :goal-ended? (boolean (:goal-ended? facts))
+              :goal-age (:goal-age facts)
+              :activity (:activity facts)
+              :vim-mode (:vim-mode facts)
+              :input (:input facts)
+              :suggestion (:suggestion facts)
+              :dialog (:dialog facts)
+              :tty (not-empty (:tty pane))}
+       ;; The /goal Stop-hook loop (card 20261122170735-7c6f5ad3). Only set
+       ;; when the screen shows it; :goal is the goal TEXT (`panes`
+       ;; :include-goal?), so the footer's goal state is :goal-status.
+       (:goal-status facts) (assoc :goal-status (:goal-status facts))
+       (:agents-view facts) (assoc :agents-view (:agents-view facts))
+       (:stop-hook-running? facts) (assoc :stop-hook-running? true)
+       (:goal-continuing? facts) (assoc :goal-continuing? true)
+       via-tty? (assoc :joined-by :tty)
+       ambiguous? (assoc :ambiguous? true)
+       (nil? session) (assoc :unjoined? true)))))
 
 ;;; Collect
 
@@ -266,6 +274,28 @@
 
 ;;; Boundary
 
+(defn- other-provider-pane? [p]
+  (or (codex-pane? p) (agy-pane? p)))
+
+(defn tty-sessions
+  "The live Claude session of each tty, from SESSIONS and PROCS ({pid {:tty
+   :command}}, the host's `:pid-procs`): {\"/dev/pts/9\" {:session s :ambiguous?
+   bool}}. A session counts only when its pid is alive, runs Claude Code (its
+   command is `claude` or the version title) and has a controlling tty, so a
+   stale session file whose pid was reused by another program joins nothing.
+   Several sessions on one tty: the newest, flagged ambiguous."
+  [sessions procs]
+  (->> sessions
+       (keep (fn [s]
+               (let [proc (get procs (:pid s))]
+                 (when (and proc (claude-pane? {:command (:command proc)}))
+                   [(:tty proc) s]))))
+       (group-by first)
+       (into {} (map (fn [[tty pairs]]
+                       (let [ss (map second pairs)]
+                         [tty {:session (last (sort-by :updatedAt ss))
+                               :ambiguous? (> (count ss) 1)}]))))))
+
 (defn panes
   "Assistant panes as rows. OPTS:
      :provider       :claude (default), :codex, :agy or :all
@@ -274,18 +304,33 @@
    Automation callers retain the Claude-only default; the MCP verb passes
    :all. Codex inventory captures no screen and joins no Claude session file;
    agy inventory captures its screen (it has nothing else) and joins no
-   Claude session file either."
+   Claude session file either.
+
+   A Claude session running in the background of a shell pane (the pane's
+   foreground command is `bash`) is still a Claude pane: its session file's
+   pid owns the pane's tty. That join needs the host's `:pid-procs`; a host
+   without it finds only panes whose foreground command is Claude."
   ([] (panes (host/host) {}))
   ([h] (panes h {}))
   ([h {:keys [include-goal? lines provider] :or {lines 40 provider :claude}}]
    (when-not (#{:claude :codex :agy :all} provider)
      (throw (ex-info "Unsupported pane provider" {:provider provider})))
-   (let [raw (filterv (fn [p]
-                       (or (and (#{:claude :all} provider) (claude-pane? p))
-                           (and (#{:codex :all} provider) (codex-pane? p))
-                           (and (#{:agy :all} provider) (agy-pane? p))))
-                     (list-raw h))
-         sessions (when (some claude-pane? raw) ((:sessions h)))]
+   (let [claude? (#{:claude :all} provider)
+         all-raw (list-raw h)
+         shells (when claude?
+                  (filterv #(and (not (claude-pane? %)) (not (other-provider-pane? %))
+                                 (seq (:tty %)))
+                           all-raw))
+         sessions (when (and claude? (or (some claude-pane? all-raw) (seq shells)))
+                    ((:sessions h)))
+         by-tty (when (and (seq shells) (:pid-procs h) (seq sessions))
+                  (tty-sessions sessions ((:pid-procs h) (keep :pid sessions))))
+         raw (filterv (fn [p]
+                        (or (and claude? (claude-pane? p))
+                            (and claude? (contains? by-tty (:tty p)) (not (other-provider-pane? p)))
+                            (and (#{:codex :all} provider) (codex-pane? p))
+                            (and (#{:agy :all} provider) (agy-pane? p))))
+                      all-raw)]
      (mapv (fn [p]
              (cond
                ;; agy is read from its screen alone: no session files exist.
@@ -296,7 +341,8 @@
                (codex-row p)
 
                :else
-               (let [row (assoc (pane-row p (screen/read-screen (or (capture h (:pane p) lines) [])) sessions)
+               (let [row (assoc (pane-row p (screen/read-screen (or (capture h (:pane p) lines) []))
+                                          sessions (get by-tty (:tty p)))
                                 :provider :claude
                                 :capabilities #{:read-screen :say :compact :goal :answer})]
                  (if (and include-goal? (:goal-active? row) (:session-id row))
