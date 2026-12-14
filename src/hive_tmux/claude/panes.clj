@@ -168,7 +168,14 @@
                                (assoc tty-session :via-tty? true)])
                             [(first names) nil])
          {:keys [session ambiguous? via-tty?]} joined
-         status (some-> (:status session) keyword)]
+         status0 (some-> (:status session) keyword)
+         ;; The session file and the screen disagree: a session that says it
+         ;; waits while the spinner runs, or says it works while a dialog
+         ;; stands. Neither is trusted: the status is :unknown (frictions
+         ;; 20261122002259-5d49c2de), the dialog stays reported.
+         conflict? (boolean (or (and (= :waiting status0) (:busy? facts) (not (:dialog facts)))
+                                (and (= :busy status0) (:dialog facts))))
+         status (if conflict? :unknown status0)]
      (cond-> {:pane (:pane pane)
               :target (:target pane)
               :name name*

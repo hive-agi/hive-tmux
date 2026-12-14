@@ -538,6 +538,23 @@
     (guard Exception nil
       (panes/compact-boundaries (or ((:transcript h) (:cwd row) (:session-id row)) [])))))
 
+(declare queue-now)
+
+(defn orphan-compact-data
+  "What a :compact timeout says when TEXT, the /compact the job typed, still
+   stands in Claude Code's queue of the pane (QUEUED, the texts `queue-now`
+   read): the pane will run it later with no job left to re-seed it (friction
+   20261121222632-220d00ce). {:orphan-compact true :hint ...}, or nil when
+   nothing of it is queued. Nothing is typed to remove it: a keystroke into
+   a pane the job gave up on is not the job's to make."
+  [queued text]
+  (when (some #(composer/holds? text %) queued)
+    {:orphan-compact true
+     :hint (str "The " text " the job typed is still queued in the pane and will run later, "
+                "with no job to re-seed it. Queue a replacement compact job with supersede=true "
+                "so a live job owns the re-seed and the goal restore, or re-seed the pane by hand "
+                "after it compacts.")}))
+
 (defn- send-and-compact!
   "Send the /compact TEXT and wait for proof that the compaction ran, not for
    a screen marker: the context count fell under :drop-ratio of BEFORE, or a
@@ -568,7 +585,9 @@
                                 (>= (now-ms) deadline) nil
                                 :else (do (sleep! (:poll-ms opts)) (recur)))))]
          (if-not evidence
-           (timeout! h state ref :compact {:waited-for :compaction :tokens-before before})
+           (timeout! h state ref :compact
+                     (merge {:waited-for :compaction :tokens-before before}
+                            (orphan-compact-data (:queued (queue-now h pane-id)) text)))
            (do (step! state :compacted evidence)
                (swap! state assoc :compacted? true :compacted-by (:by evidence)
                       :tokens-after-compact (:tokens evidence))

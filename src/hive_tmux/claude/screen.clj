@@ -81,13 +81,29 @@
 (defn- word-char? [c]
   (Character/isLetterOrDigit ^char c))
 
+(def ^:private new-task-prefix "new task? /clear to save ")
+
+(defn- tokens-text
+  "TEXT such as `274.4k`, `1.2m` or `260803` as a token count, or nil."
+  [text]
+  (when-let [[_ n unit] (re-matches #"(\d+(?:\.\d+)?)([kKmM]?)" (str text))]
+    (let [x (parse-double n)
+          scale (case (str/lower-case unit) "k" 1000 "m" 1000000 1)]
+      (long (Math/round (* x scale))))))
+
 (defn ctx-tokens-of
-  "The context size a status LINE opens with (`260803 tokens · …`), or nil."
+  "The context size a status LINE opens with (`260803 tokens · …`), or nil.
+   Once a turn has ended Claude Code may draw `new task? /clear to save 274.4k
+   tokens · current: …` in its place (friction 20261120230040-76b6b825: a pane
+   that read as unreadable, so a say waited on it for good); the tokens it
+   offers to save are the context."
   [line]
   (let [seg (str/trim (first (cut (str line) segment-sep)))
         n (when (str/ends-with? seg " tokens")
             (subs seg 0 (- (count seg) (count " tokens"))))]
-    (when (digits? n) (parse-long n))))
+    (cond (digits? n) (parse-long n)
+          (and n (str/starts-with? n new-task-prefix))
+          (tokens-text (subs n (count new-task-prefix))))))
 
 (defn goal-of
   "{:age str-or-nil} when LINE shows an active /goal, else nil."
