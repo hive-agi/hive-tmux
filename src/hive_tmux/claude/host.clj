@@ -13,7 +13,8 @@
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
-            [hive-dsl.result :refer [guard]]))
+            [hive-dsl.result :refer [guard]]
+            [hive-tmux.resolve :refer [try-resolve]]))
 
 ;; Copyright (C) 2026 Pedro Gomes Branquinho (BuddhiLW) <pedrogbranquinho@gmail.com>
 ;;
@@ -26,10 +27,13 @@
      :transcript   (cwd session-id) -> [line ...] or nil
      :pid-procs    (pids) -> {pid {:tty \"/dev/pts/N\" :command \"claude\"}}; optional, a host without it
                    never finds a Claude session behind a shell pane
+     :project-of   (cwd) -> hive project id or nil; optional, a host without it
+                   adds no :project to a row
      :sleep!       (ms) -> nil
      :now-ms       () -> epoch ms"
   [:map
-   [:tmux! fn?] [:sessions fn?] [:transcript fn?] [:sleep! fn?] [:now-ms fn?]])
+   [:tmux! fn?] [:sessions fn?] [:transcript fn?] [:sleep! fn?] [:now-ms fn?]
+   [:project-of {:optional true} fn?]])
 
 (defn claude-home
   "The Claude Code state directory: $CLAUDE_CONFIG_DIR, else user.home/.claude."
@@ -42,6 +46,22 @@
    or digit becomes `-` (\"/srv/a.b\" -> \"-srv-a-b\")."
   [cwd]
   (apply str (map #(if (Character/isLetterOrDigit ^char %) % \-) (str cwd))))
+
+(def project-id-sym
+  "The host's directory -> project id resolver, the one pane senses get their
+   project from."
+  'hive-mcp.tools.memory.scope/get-current-project-id)
+
+(defn project-of
+  "The hive project id of directory CWD, resolved by RESOLVER (a fn of cwd;
+   default: `project-id-sym`, resolved softly), or nil when CWD is blank, no
+   resolver is loaded, it throws, or it answers \"global\" (no project)."
+  ([cwd] (project-of (try-resolve project-id-sym) cwd))
+  ([resolver cwd]
+   (when (and resolver (not (str/blank? (str cwd))))
+     (let [id (guard Throwable nil (resolver cwd))]
+       (when (and (string? id) (not (str/blank? id)) (not= "global" id))
+         id)))))
 
 (defn- read-json [f]
   (guard Exception nil (json/read-str (slurp f) :key-fn keyword)))
@@ -103,6 +123,7 @@
                         (with-open [r (io/reader f)]
                           (vec (line-seq r))))))
       :pid-procs ps-procs
+      :project-of (fn [cwd] (project-of cwd))
       :sleep! (fn [ms] (Thread/sleep (long ms)))
       :now-ms (fn [] (System/currentTimeMillis))})))
 
