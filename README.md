@@ -58,9 +58,10 @@ The `swarm` tool discovers Claude Code and Codex terminals through tmux:
 ```
 
 `pane_provider` defaults to `all`; `claude` and `codex` select one provider.
-Each row reports its provider and capabilities. Codex rows expose terminal
-identity and the `read-screen` capability. Task identity, busy/input state,
-context usage and goal state remain unknown. Titles are display metadata.
+Each row reports its provider and capabilities, and `project`, the hive
+project id of its working directory, when the host knows one. Codex rows
+expose terminal identity and the `read-screen` capability. Task identity,
+busy/input state, context usage and goal state remain unknown. Titles are display metadata.
 
 Codex screen reads return terminal text with ANSI escapes removed. Claude
 screen reads can additionally return parsed state and transcript text.

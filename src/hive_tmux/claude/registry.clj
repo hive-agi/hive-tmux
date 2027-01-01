@@ -2,7 +2,7 @@
   "The `tmux` subdomain of the host's `swarm` tool: Claude and Codex discovery,
    with Claude compaction, re-seed and goal restore.
 
-     swarm tmux panes     assistant panes with provider and capabilities;
+     swarm tmux panes     assistant panes with provider, capabilities and project;
                           Claude: pane, target, name, session id, cwd,
                           ctx-tokens, busy?, status, goal-active?, goal-age
      swarm tmux compact   compact one pane, or every pane over threshold
@@ -443,7 +443,7 @@
 
 (def subcommands
   {"panes"   {:fn panes-cmd
-              :doc "Claude Code, Codex and agy (Antigravity CLI) panes as data with provider and capabilities. pane_provider=all (default), claude, codex or agy. Claude rows include session, context, busy/input and optional goal facts; Codex rows expose terminal identity with status unknown and read-screen only; agy rows expose terminal identity plus screen facts (status busy|idle|waiting, busy?, activity, input, dialog) and read-screen + say. Titles do not identify a Codex task; codex and agy are never joined to Claude session files. include_goal=true reads Claude goals."
+              :doc "Claude Code, Codex and agy (Antigravity CLI) panes as data with provider, capabilities and project (the hive project id of the cwd, absent when unknown). pane_provider=all (default), claude, codex or agy. Claude rows include session, context, busy/input and optional goal facts; Codex rows expose terminal identity with status unknown and read-screen only; agy rows expose terminal identity plus screen facts (status busy|idle|waiting, busy?, activity, input, dialog) and read-screen + say. Titles do not identify a Codex task; codex and agy are never joined to Claude session files. include_goal=true reads Claude goals."
               :params [:pane_provider :include_goal :socket_name]}
    "compact" {:fn compact-cmd
               :doc "Wait for rest, capture the /goal, send /compact, re-seed (default \"hive workflow catchup /caveman\"), restore the goal. pane=<ref,...> compacts those panes whatever their size; no pane = every pane over threshold (default 400000) minus exclude. Rest is a settled idle, except on a pane whose /goal is active: a /goal Stop hook restarts the next turn within a poll, so there the job reads the single turn boundary between turns (between_turns=auto, the default; true forces it, false forces the settled idle). Text someone left at a prompt is waited out up to input_timeout_ms (default 600000), never typed over; the job shows it under :waiting-on. A /goal pane that never rests (one turn looping on ss wait) is cut into by interrupt=auto (default) after interrupt_after_ms (default 300000), only while a read-only wait or no tool runs, never mid-write (git, ship land, kubectl apply) or over a draft; interrupt_via=force-send (default) queues /compact and sends it with C-x C-s, escape sends Esc first; interrupt=false waits as before. A stuck job: `tmux cancel job_id=<id>`. Your OWN pane is refused (a sweep leaves it out): compact yourself with `swarm steer self input=/compact then=<reseed> dry_run=false`. Background job; returns job ids."

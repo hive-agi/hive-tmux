@@ -303,6 +303,17 @@
                          [tty {:session (last (sort-by :updatedAt ss))
                                :ambiguous? (> (count ss) 1)}]))))))
 
+(defn- project-adder
+  "A fn adding :project, the hive project id of a row's cwd, through the
+   host's optional :project-of. It asks once per distinct cwd; an unknown
+   project adds no key."
+  [h]
+  (let [project-of (memoize (or (:project-of h) (constantly nil)))]
+    (fn [row]
+      (if-let [project (project-of (:cwd row))]
+        (assoc row :project project)
+        row))))
+
 (defn panes
   "Assistant panes as rows. OPTS:
      :provider       :claude (default), :codex, :agy or :all
@@ -312,6 +323,9 @@
    :all. Codex inventory captures no screen and joins no Claude session file;
    agy inventory captures its screen (it has nothing else) and joins no
    Claude session file either.
+
+   A row of any provider carries :project, the hive project id of its cwd,
+   when the host's :project-of knows one.
 
    A Claude session running in the background of a shell pane (the pane's
    foreground command is `bash`) is still a Claude pane: its session file's
@@ -337,24 +351,26 @@
                             (and claude? (contains? by-tty (:tty p)) (not (other-provider-pane? p)))
                             (and (#{:codex :all} provider) (codex-pane? p))
                             (and (#{:agy :all} provider) (agy-pane? p))))
-                      all-raw)]
+                      all-raw)
+         add-project (project-adder h)]
      (mapv (fn [p]
-             (cond
-               ;; agy is read from its screen alone: no session files exist.
-               (agy-pane? p)
-               (agy-row p (agy/read-screen (or (capture h (:pane p) lines) [])))
+             (add-project
+              (cond
+                ;; agy is read from its screen alone: no session files exist.
+                (agy-pane? p)
+                (agy-row p (agy/read-screen (or (capture h (:pane p) lines) [])))
 
-               (codex-pane? p)
-               (codex-row p)
+                (codex-pane? p)
+                (codex-row p)
 
-               :else
-               (let [row (assoc (pane-row p (screen/read-screen (or (capture h (:pane p) lines) []))
-                                          sessions (get by-tty (:tty p)))
-                                :provider :claude
-                                :capabilities #{:read-screen :say :compact :goal :answer})]
-                 (if (and include-goal? (:goal-active? row) (:session-id row))
-                   (assoc row :goal (goal-text (or ((:transcript h) (:cwd row) (:session-id row)) [])))
-                   row))))
+                :else
+                (let [row (assoc (pane-row p (screen/read-screen (or (capture h (:pane p) lines) []))
+                                           sessions (get by-tty (:tty p)))
+                                 :provider :claude
+                                 :capabilities #{:read-screen :say :compact :goal :answer})]
+                  (if (and include-goal? (:goal-active? row) (:session-id row))
+                    (assoc row :goal (goal-text (or ((:transcript h) (:cwd row) (:session-id row)) [])))
+                    row)))))
            raw))))
 
 (defn pane
