@@ -1,5 +1,14 @@
 # hive-tmux
 
+<!-- hive-badges -->
+
+[![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/hive-tmux.svg)](https://clojars.org/io.github.hive-agi/hive-tmux)
+[![cljdoc](https://cljdoc.org/badge/io.github.hive-agi/hive-tmux)](https://cljdoc.org/d/io.github.hive-agi/hive-tmux/CURRENT)
+[![release](https://github.com/hive-agi/hive-tmux/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/hive-tmux/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+
+<!-- /hive-badges -->
+
 A tmux terminal backend for [hive-mcp](https://github.com/hive-agi/hive-mcp).
 It implements the terminal (`ITerminalAddon`) and vessel (`IVessel`) ports, so
 lings can run in tmux panes, and drives tmux through the Python
